@@ -222,7 +222,7 @@ export const OrdersListPage: React.FC<OrdersListPageProps> = ({ defaultTab }) =>
     loadInitialOrders();
   }, [loadInitialOrders]);
 
-  // Realtime subscription: new pending orders arrive automatically, accepted orders are removed
+  // Realtime subscription + polling fallback + notification event sync
   useEffect(() => {
     const channel = supabase
       .channel('admin_pending_orders_realtime_list')
@@ -241,10 +241,22 @@ export const OrdersListPage: React.FC<OrdersListPageProps> = ({ defaultTab }) =>
       )
       .subscribe();
 
+    const handleNewOrderEvent = () => {
+      loadInitialOrders(true);
+      loadCounts();
+    };
+    window.addEventListener('new-order-received', handleNewOrderEvent);
+
+    const pollInterval = setInterval(() => {
+      loadInitialOrders(true);
+    }, 15000);
+
     return () => {
       supabase.removeChannel(channel);
+      window.removeEventListener('new-order-received', handleNewOrderEvent);
+      clearInterval(pollInterval);
     };
-  }, [loadInitialOrders]);
+  }, [loadInitialOrders, loadCounts]);
 
   const handleAcceptOrder = async (orderId: string) => {
     setProcessingId(orderId);

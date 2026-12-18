@@ -12,6 +12,24 @@ import { Order, RealtimeConnectionState } from '../types';
 import { Capacitor } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
 import { PushNotifications } from '@capacitor/push-notifications';
+import { useAuth } from './AuthContext';
+
+const PENDING_STATUS_VARIANTS = [
+  'pending',
+  'confirmed',
+  'placed',
+  'Pending',
+  'Confirmed',
+  'Placed',
+  'PENDING',
+  'CONFIRMED',
+  'PLACED',
+];
+
+const isPendingStatus = (status?: string | null): boolean => {
+  const s = (status || '').toLowerCase().trim();
+  return !s || s === 'pending' || s === 'confirmed' || s === 'placed';
+};
 
 export interface NotificationSettings {
   soundEnabled: boolean;
@@ -92,9 +110,12 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     return 'unsupported';
   });
 
+  const { user, isAdmin } = useAuth();
+
   // Track known order IDs to prevent duplicate sound/alert triggers
   const knownOrderIdsRef = useRef<Set<string>>(new Set());
   const isInitializedRef = useRef(false);
+  const isPollingRef = useRef(false);
 
   // Setup Android high priority notification channel & request notification permission
   useEffect(() => {
@@ -353,6 +374,10 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       setNewOrderCountSinceOpen((prev) => prev + 1);
       setLastSyncTime(new Date());
 
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('new-order-received', { detail: order }));
+      }
+
       // 2. Play sound if configured - continuously ring until accepted or cancelled
       if (settings.soundEnabled) {
         await enableAudioOnGesture();
@@ -438,20 +463,32 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     }
   };
 
-  // Initial fetch to populate known order IDs
+  // Initial fetch to populate known order IDs once authenticated as admin
   useEffect(() => {
+    if (!user || !isAdmin) {
+      knownOrderIdsRef.current.clear();
+      isInitializedRef.current = false;
+      return;
+    }
+
     let isCancelled = false;
+    isInitializedRef.current = false;
 
     const initOrders = async () => {
       try {
-        const { data } = await supabase
+        const { data, error } = await supabase
           .from('orders')
           .select('id')
           .order('placed_at', { ascending: false })
           .limit(150);
 
+        if (error) {
+          console.warn('[NotificationContext] Initial orders query error:', error);
+          return;
+        }
+
         if (data && !isCancelled) {
-          data.forEach((o: any) => knownOrderIdsRef.current.add(o.id));
+          knownOrderIdsRef.current = new Set(data.map((o: any) => o.id).filter(Boolean));
         }
       } catch (e) {
         console.warn('Initial orders check for notification listener failed:', e);
@@ -459,6 +496,8 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
         if (!isCancelled) {
           isInitializedRef.current = true;
           setLastSyncTime(new Date());
+          // Force Realtime channel to reconnect with the authenticated admin JWT
+          setReconnectNonce((n) => n + 1);
         }
       }
     };
@@ -468,7 +507,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     return () => {
       isCancelled = true;
     };
-  }, []);
+  }, [user?.id, isAdmin]);
 
   // Listen for local order status changes (e.g. accepted, packed, cancelled, deleted)
   useEffect(() => {
@@ -495,21 +534,28 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
 
   // Polling fallback to guarantee orders are detected even if WebSocket drops on Android
   useEffect(() => {
-    const pollInterval = setInterval(async () => {
-      try {
-        if (!isInitializedRef.current) return;
+    if (!user || !isAdmin) return;
 
+    const pollInterval = setInterval(async () => {
+      if (!isInitializedRef.current || isPollingRef.current) return;
+      isPollingRef.current = true;
+
+      try {
         const { data, error } = await supabase
           .from('orders')
-          .select('id, recipient_name, recipient_phone, city, total_amount, item_count, status, placed_at')
-          .in('status', ['pending', 'placed', 'confirmed'])
+          .select('id, recipient_name, recipient_phone, city, total_amount, status, placed_at')
+          .in('status', PENDING_STATUS_VARIANTS)
           .order('placed_at', { ascending: false })
           .limit(15);
 
-        if (error || !data) return;
+        if (error) {
+          console.warn('[Polling Fallback] Orders query error:', error.message || error);
+          return;
+        }
+        if (!data) return;
 
         for (const o of data) {
-          if (!knownOrderIdsRef.current.has(o.id)) {
+          if (o?.id && !knownOrderIdsRef.current.has(o.id)) {
             console.log('[Polling Fallback] New pending order found:', o.id);
             knownOrderIdsRef.current.add(o.id);
             triggerNewOrderAlert(o as Order);
@@ -518,18 +564,25 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
         }
       } catch (err) {
         console.warn('[Polling Fallback] Check error:', err);
+      } finally {
+        isPollingRef.current = false;
       }
     }, 12000); // Check every 12 seconds in background
 
     return () => clearInterval(pollInterval);
-  }, [triggerNewOrderAlert]);
+  }, [user?.id, isAdmin, triggerNewOrderAlert]);
 
   // Supabase Realtime Subscription for incoming orders & order status changes
   useEffect(() => {
+    if (!user || !isAdmin) {
+      setRealtimeStatus('disconnected');
+      return;
+    }
+
     setRealtimeStatus('connecting');
 
     const channel = supabase
-      .channel(`realtime_orders_notifications_${reconnectNonce}`)
+      .channel(`realtime_orders_notifications_${user.id}_${reconnectNonce}`)
       .on(
         'postgres_changes',
         { event: 'INSERT', schema: 'public', table: 'orders' },
@@ -542,12 +595,9 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
           knownOrderIdsRef.current.add(newOrder.id);
 
           // Only trigger alert if initial load is done and order is pending
-          if (isInitializedRef.current) {
-            const st = (newOrder.status || '').toLowerCase();
-            if (st === 'pending' || st === 'confirmed' || st === 'placed' || !newOrder.status) {
-              console.log('[Notification] New order received in realtime:', newOrder.id);
-              triggerNewOrderAlert(newOrder);
-            }
+          if (isInitializedRef.current && isPendingStatus(newOrder.status)) {
+            console.log('[Notification] New order received in realtime:', newOrder.id);
+            triggerNewOrderAlert(newOrder);
           }
         }
       )
@@ -558,7 +608,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
           setLastSyncTime(new Date());
           const updated = payload.new as Order;
           // If order is no longer pending (i.e. accepted or cancelled), stop alarm ring
-          if (updated && updated.status !== 'pending' && updated.status !== 'confirmed') {
+          if (updated && !isPendingStatus(updated.status)) {
             stopSoundLoop();
             setActiveAlert((curr) => (curr?.id === updated.id ? null : curr));
           }
@@ -588,7 +638,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [reconnectNonce, triggerNewOrderAlert]);
+  }, [user?.id, isAdmin, reconnectNonce, triggerNewOrderAlert]);
 
   // Clean up sound on unmount
   useEffect(() => {

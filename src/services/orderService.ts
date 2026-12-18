@@ -358,7 +358,8 @@ export async function fetchOrdersList(
       return { orders: filtered, totalCount: filtered.length };
     }
 
-    return { orders: [], totalCount: 0 };
+    // Rethrow so callers display the real error banner instead of falsely showing "All caught up!"
+    throw err;
   }
 }
 
@@ -1316,13 +1317,13 @@ export async function fetchOrderStatusCounts(): Promise<OrderStatusCounts> {
     };
     if (data) {
       data.forEach((row: any) => {
-        const st = (row.status || '').toLowerCase();
-        if (st === 'pending' || st === 'confirmed') counts.pending++;
-        else if (st === 'packing') counts.packing++;
-        else if (st === 'packed') counts.packed++;
-        else if (st === 'shipped') counts.shipped++;
-        else if (st === 'delivered') counts.delivered++;
-        else if (st === 'cancelled') counts.cancelled++;
+        const st = (row.status || '').toLowerCase().trim();
+        if (st === 'pending' || st === 'confirmed' || st === 'placed') counts.pending++;
+        else if (st === 'packing' || st === 'in_packing') counts.packing++;
+        else if (st === 'packed' || st === 'ready') counts.packed++;
+        else if (st === 'shipped' || st === 'dispatched' || st === 'out_for_delivery') counts.shipped++;
+        else if (st === 'delivered' || st === 'completed') counts.delivered++;
+        else if (st === 'cancelled' || st === 'canceled') counts.cancelled++;
       });
     }
     return counts;

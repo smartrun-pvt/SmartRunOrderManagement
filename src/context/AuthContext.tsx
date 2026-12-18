@@ -11,6 +11,7 @@ interface AuthContextType {
   verificationError: string | null;
   loading: boolean;
   login: (email: string, password: string) => Promise<{ success: boolean; error?: string }>;
+  loginWithGoogle: () => Promise<{ success: boolean; error?: string }>;
   sendMagicLink: (email: string) => Promise<{ success: boolean; error?: string }>;
   logout: () => Promise<void>;
   retryAdminCheck: () => Promise<AdminCheck>;
@@ -203,6 +204,42 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
+  const ALLOWED_GOOGLE_AUTH_ORIGIN = 'https://order.smartrun.in';
+
+  const loginWithGoogle = async () => {
+    try {
+      setVerificationError(null);
+      const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+      if (currentOrigin !== ALLOWED_GOOGLE_AUTH_ORIGIN) {
+        return {
+          success: false,
+          error: `Google sign-in is only allowed on ${ALLOWED_GOOGLE_AUTH_ORIGIN}.`,
+        };
+      }
+
+      const { error } = await supabase.auth.signInWithOAuth({
+        provider: 'google',
+        options: {
+          redirectTo: `${ALLOWED_GOOGLE_AUTH_ORIGIN}/`,
+        },
+      });
+
+      if (error) {
+        return {
+          success: false,
+          error: error.message || 'Failed to sign in with Google.',
+        };
+      }
+
+      return { success: true };
+    } catch (err: any) {
+      return {
+        success: false,
+        error: err?.message || 'An unexpected error occurred during Google sign in.',
+      };
+    }
+  };
+
   const sendMagicLink = async (emailInput: string) => {
     try {
       const redirectUrl = typeof window !== 'undefined' ? `${window.location.origin}/` : undefined;
@@ -252,6 +289,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         verificationError,
         loading,
         login,
+        loginWithGoogle,
         sendMagicLink,
         logout,
         retryAdminCheck,
