@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import {
-  ArrowLeft,
   Settings,
   Lock,
   FileText,
@@ -12,6 +11,7 @@ import {
   Check,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { BottomNavBar } from '../components/BottomNavBar';
 
 export const ProfilePage: React.FC = () => {
   const navigate = useNavigate();
@@ -63,14 +63,6 @@ export const ProfilePage: React.FC = () => {
 
   // Single initial for Gmail fallback avatar
   const avatarInitial = displayName.charAt(0).toUpperCase() || 'M';
-
-  const handleBack = (e?: React.MouseEvent) => {
-    if (e) {
-      e.preventDefault();
-      e.stopPropagation();
-    }
-    navigate('/');
-  };
 
   const handleSignOut = async () => {
     setIsSigningOut(true);
@@ -128,28 +120,13 @@ export const ProfilePage: React.FC = () => {
   ];
 
   return (
-    <div className="min-h-screen bg-slate-100 text-slate-900 pb-16">
+    <div className="min-h-screen bg-slate-100 text-slate-900 pb-24 sm:pb-28">
       {/* Profile Details displayed directly on background page without box design */}
       <div
         id="profile-header-banner"
         className="px-4 sm:px-6 pt-safe-top sm:pt-6 pb-2 transition-all"
       >
         <div className="max-w-xl mx-auto">
-          {/* Top Bar: Back Button */}
-          <div className="flex items-center justify-between mb-2 relative z-20">
-            <button
-              id="profile-back-btn"
-              type="button"
-              onClick={handleBack}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-white hover:bg-slate-50 active:bg-slate-100 border border-slate-200/80 text-slate-700 hover:text-slate-900 text-xs font-semibold shadow-2xs active:scale-95 transition cursor-pointer select-none"
-              aria-label="Back to Home"
-              title="Back to Home"
-            >
-              <ArrowLeft className="w-4 h-4 stroke-[2.5]" />
-              <span>Back</span>
-            </button>
-          </div>
-
           {/* Centered User Info: Avatar in middle of screen -> Name below -> Email with blue tick below */}
           <div className="flex flex-col items-center justify-center text-center pt-1">
             {/* User Avatar Circle */}
@@ -200,31 +177,65 @@ export const ProfilePage: React.FC = () => {
           id="profile-menu-card"
           className="bg-white rounded-2xl shadow-xs border border-slate-200/80 overflow-hidden divide-y divide-slate-100"
         >
-          {menuItems.map((item) => {
+          {menuItems
+            .filter((item) => item.id !== 'profile-tab-delete-account')
+            .map((item) => {
+              const Icon = item.icon;
+              return (
+                <Link
+                  key={item.id}
+                  id={item.id}
+                  to={item.path}
+                  className="flex items-center justify-between p-3.5 sm:p-4 hover:bg-slate-50 transition active:bg-slate-100/80 cursor-pointer group"
+                >
+                  <div className="flex items-center gap-3.5 min-w-0">
+                    <div
+                      className={`w-9 h-9 sm:w-10 sm:h-10 rounded-xl ${item.iconBg} flex items-center justify-center shrink-0 shadow-2xs transition group-hover:scale-105`}
+                    >
+                      <Icon className="w-4.5 h-4.5 sm:w-5 sm:h-5 stroke-[2.2]" />
+                    </div>
+                    <span className="font-semibold text-slate-800 text-sm sm:text-base tracking-tight">
+                      {item.label}
+                    </span>
+                  </div>
+
+                  <ChevronRight className="w-4.5 h-4.5 sm:w-5 sm:h-5 text-slate-400 group-hover:text-slate-600 transition shrink-0 ml-2" />
+                </Link>
+              );
+            })}
+        </div>
+
+        {/* Separate Account Delete Card */}
+        {menuItems
+          .filter((item) => item.id === 'profile-tab-delete-account')
+          .map((item) => {
             const Icon = item.icon;
             return (
-              <Link
+              <div
                 key={item.id}
-                id={item.id}
-                to={item.path}
-                className="flex items-center justify-between p-3.5 sm:p-4 hover:bg-slate-50 transition active:bg-slate-100/80 cursor-pointer group"
+                className="bg-white rounded-2xl shadow-xs border border-slate-200/80 overflow-hidden"
               >
-                <div className="flex items-center gap-3.5 min-w-0">
-                  <div
-                    className={`w-9 h-9 sm:w-10 sm:h-10 rounded-xl ${item.iconBg} flex items-center justify-center shrink-0 shadow-2xs transition group-hover:scale-105`}
-                  >
-                    <Icon className="w-4.5 h-4.5 sm:w-5 sm:h-5 stroke-[2.2]" />
+                <Link
+                  id={item.id}
+                  to={item.path}
+                  className="flex items-center justify-between p-3.5 sm:p-4 hover:bg-slate-50 transition active:bg-slate-100/80 cursor-pointer group"
+                >
+                  <div className="flex items-center gap-3.5 min-w-0">
+                    <div
+                      className={`w-9 h-9 sm:w-10 sm:h-10 rounded-xl ${item.iconBg} flex items-center justify-center shrink-0 shadow-2xs transition group-hover:scale-105`}
+                    >
+                      <Icon className="w-4.5 h-4.5 sm:w-5 sm:h-5 stroke-[2.2]" />
+                    </div>
+                    <span className="font-semibold text-slate-800 text-sm sm:text-base tracking-tight">
+                      {item.label}
+                    </span>
                   </div>
-                  <span className="font-semibold text-slate-800 text-sm sm:text-base tracking-tight">
-                    {item.label}
-                  </span>
-                </div>
 
-                <ChevronRight className="w-4.5 h-4.5 sm:w-5 sm:h-5 text-slate-400 group-hover:text-slate-600 transition shrink-0 ml-2" />
-              </Link>
+                  <ChevronRight className="w-4.5 h-4.5 sm:w-5 sm:h-5 text-slate-400 group-hover:text-slate-600 transition shrink-0 ml-2" />
+                </Link>
+              </div>
             );
           })}
-        </div>
 
         {/* Sign Out Button - Redesigned like reference image: bold solid bright red pill button */}
         <div className="pt-2">
@@ -240,6 +251,7 @@ export const ProfilePage: React.FC = () => {
           </button>
         </div>
       </div>
+      <BottomNavBar />
     </div>
   );
 };

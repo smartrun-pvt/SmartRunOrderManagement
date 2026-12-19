@@ -1,147 +1,223 @@
-import React from 'react';
-import { useNavigate } from 'react-router-dom';
-import { ArrowLeft, ShieldCheck, Lock, Eye, Server, FileText, Mail } from 'lucide-react';
+import React, { useEffect } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { ChevronLeft } from 'lucide-react';
 
 export const PrivacyPolicyPage: React.FC = () => {
   const navigate = useNavigate();
+
+  // Match mobile browser / Android status bar tint to grey navbar
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const meta = document.querySelector('meta[name="theme-color"]');
+    const previousColor = meta?.getAttribute('content') || '#0f172a';
+    if (meta) {
+      meta.setAttribute('content', '#e2e8f0');
+    }
+    return () => {
+      if (meta) {
+        meta.setAttribute('content', previousColor);
+      }
+    };
+  }, []);
 
   const handleBack = () => {
     if (window.history.length > 1) {
       navigate(-1);
     } else {
-      navigate('/login');
+      navigate('/profile');
     }
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 pb-20">
-      {/* Sticky Header */}
-      <div className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200 shadow-2xs px-4 pt-safe-header pb-3.5">
-        <div className="max-w-2xl mx-auto flex items-center gap-3">
+    <div className="min-h-screen bg-white text-[#111111] font-sans">
+      {/* Fixed Grey Navbar with Android status bar safe-area padding */}
+      <header
+        id="privacy-navbar"
+        className="fixed top-0 inset-x-0 z-30 bg-slate-200 border-b border-slate-300 shadow-2xs pt-safe"
+      >
+        <div className="max-w-3xl mx-auto px-4 sm:px-8 h-[56px] sm:h-[60px] flex items-center gap-2.5">
           <button
             id="privacy-back-btn"
             type="button"
             onClick={handleBack}
-            className="p-1.5 -ml-1.5 rounded-full hover:bg-slate-100 active:scale-90 transition cursor-pointer text-slate-700"
             aria-label="Back"
+            className="w-9 h-9 -ml-2 flex items-center justify-center text-[#111111] active:opacity-60 transition cursor-pointer shrink-0"
           >
-            <ArrowLeft className="w-5 h-5 stroke-[2.2]" />
+            <ChevronLeft className="w-6 h-6 stroke-[2]" />
           </button>
-          <div>
-            <h1 className="text-base sm:text-lg font-bold text-slate-900 leading-tight">
-              Privacy Policy
-            </h1>
-            <p className="text-[11px] text-slate-500">
-              Last updated: September 2026 • Google Play Compliant
-            </p>
-          </div>
-        </div>
-      </div>
 
-      {/* Main Content */}
-      <div className="max-w-2xl mx-auto p-4 space-y-5">
-        <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-2xs space-y-6 text-sm text-slate-700 leading-relaxed">
-          {/* Introduction Card */}
-          <div className="p-4 rounded-xl bg-emerald-50/70 border border-emerald-200/80 flex items-start gap-3">
-            <ShieldCheck className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
-            <div className="text-xs text-emerald-950 leading-normal">
-              <span className="font-bold block mb-1">Our Commitment to Operator & Customer Privacy</span>
-              Smartrun (&quot;we&quot;, &quot;our&quot;, or &quot;us&quot;) takes data privacy with the utmost seriousness. This Privacy Policy details how we handle account data, operational telemetry, and customer shipping details across our warehouse fulfillment and dispatch mobile application.
-            </div>
-          </div>
+          <h1 className="text-[17px] sm:text-lg font-semibold text-[#111111] tracking-tight leading-none truncate">
+            Privacy Policy
+          </h1>
+        </div>
+      </header>
+
+      {/* Main Content (Unboxed, responsive across phone, tablet, and desktop) */}
+      <main className="pt-safe">
+        <article className="max-w-3xl mx-auto px-5 sm:px-8 pt-[76px] sm:pt-[88px] pb-16 space-y-8 text-sm sm:text-[15px] text-slate-700 leading-relaxed">
+          {/* Intro */}
+          <header className="space-y-3 border-b border-slate-200 pb-6">
+            <h2 className="text-2xl sm:text-3xl font-bold text-[#111111] tracking-tight">
+              Privacy Policy
+            </h2>
+            <p className="text-slate-600">
+              Smartrun (&ldquo;we&rdquo;, &ldquo;our&rdquo;, or &ldquo;us&rdquo;) is committed
+              to protecting the privacy of our authorized operators, delivery partners, and
+              customers. This Privacy Policy explains how information is collected, used, stored,
+              and safeguarded across our warehouse, order management, and dispatch platform.
+            </p>
+          </header>
 
           {/* Section 1 */}
-          <section className="space-y-2">
-            <h2 className="font-bold text-slate-900 text-base flex items-center gap-2">
-              <Lock className="w-4 h-4 text-emerald-600" />
-              <span>1. Information We Collect</span>
-            </h2>
+          <section className="space-y-2.5">
+            <h3 className="text-base sm:text-lg font-semibold text-[#111111] tracking-tight">
+              1. Information We Collect
+            </h3>
             <p>
-              When operating the Smartrun mobile application, we collect only data strictly necessary for order packing, parcel verification, and logistics dispatch:
+              We collect only the information necessary to authenticate authorized users, fulfill
+              orders accurately, and coordinate deliveries:
             </p>
-            <ul className="list-disc pl-5 space-y-1 text-slate-600 text-xs">
+            <ul className="list-disc pl-5 space-y-1.5 text-slate-600">
               <li>
-                <strong>Operator Account Data:</strong> Google Authentication credentials (email address, full name, operator ID) to verify authorization.
+                <strong>Account &amp; Authentication Data:</strong> Email address, display name,
+                profile photo URL (when provided via sign-in), and role verification records.
               </li>
               <li>
-                <strong>Fulfillment Activity Telemetry:</strong> Timestamps of order acceptance, barcode scan audits, packing status changes, and dispatch logs.
+                <strong>Order &amp; Fulfillment Records:</strong> Order IDs, line items, pricing
+                summaries, packing verification states, status timestamps, and cancellation
+                reasons.
               </li>
               <li>
-                <strong>Rider & Logistics Information:</strong> Designated delivery partner details, vehicle type, and active delivery state.
+                <strong>Customer &amp; Delivery Details:</strong> Recipient name, phone number,
+                delivery address, assigned rider details, vehicle information, and delivery
+                confirmation timestamps.
               </li>
               <li>
-                <strong>Device & Diagnostic Data:</strong> Device model, OS version, application crash logs, and network connectivity state to ensure zero-downtime operations.
+                <strong>Device &amp; Technical Information:</strong> Notification tokens,
+                browser or device platform details, and basic diagnostic logs needed to keep
+                the application reliable and secure.
               </li>
             </ul>
           </section>
 
           {/* Section 2 */}
-          <section className="space-y-2">
-            <h2 className="font-bold text-slate-900 text-base flex items-center gap-2">
-              <Eye className="w-4 h-4 text-emerald-600" />
-              <span>2. How We Use Collected Data</span>
-            </h2>
-            <p>We process collected data solely for legitimate operational fulfillment objectives:</p>
-            <ul className="list-disc pl-5 space-y-1 text-slate-600 text-xs">
-              <li>Facilitating rapid packing queue verification and parcel sorting.</li>
-              <li>Dispatching orders to verified fleet partners and verifying delivery handoffs.</li>
-              <li>Transmitting real-time customer dispatch SMS/WhatsApp notifications.</li>
-              <li>Preventing unauthorized warehouse inventory access or fraudulent order tampering.</li>
+          <section className="space-y-2.5">
+            <h3 className="text-base sm:text-lg font-semibold text-[#111111] tracking-tight">
+              2. How We Use Information
+            </h3>
+            <p>Information collected through Smartrun is used strictly to:</p>
+            <ul className="list-disc pl-5 space-y-1.5 text-slate-600">
+              <li>Verify authorized administrator and operator access.</li>
+              <li>Support order review, packing, SKU verification, and dispatch workflows.</li>
+              <li>Assign delivery partners and maintain accurate delivery and order history.</li>
+              <li>Deliver real-time order alerts, audio notifications, and status updates.</li>
+              <li>
+                Prevent unauthorized access, maintain audit logs, and meet legal or tax
+                obligations.
+              </li>
             </ul>
-            <p className="text-xs text-slate-500 italic">
-              *We strictly do not sell, rent, or trade any operator or customer information to third-party advertisers or data brokers.
+            <p className="text-slate-600">
+              We do not sell, rent, or trade operator, rider, or customer personal data to
+              advertisers or third-party data brokers.
             </p>
           </section>
 
           {/* Section 3 */}
-          <section className="space-y-2">
-            <h2 className="font-bold text-slate-900 text-base flex items-center gap-2">
-              <Server className="w-4 h-4 text-emerald-600" />
-              <span>3. Data Storage & Security Standards</span>
-            </h2>
+          <section className="space-y-2.5">
+            <h3 className="text-base sm:text-lg font-semibold text-[#111111] tracking-tight">
+              3. Data Sharing &amp; Service Providers
+            </h3>
             <p>
-              All communication between the Smartrun mobile application and our servers is secured using 256-bit TLS (Transport Layer Security) encryption. Application databases use industry-standard AES-256 encryption at rest, protected by strict role-based access control (RBAC).
+              Data is shared solely on a need-to-know basis with authorized internal operations
+              staff, assigned delivery partners fulfilling an active order, and trusted cloud
+              infrastructure providers (such as authentication, database, hosting, and push
+              notification services) bound by security and confidentiality obligations. We may
+              also disclose information when required by law or valid legal process.
             </p>
           </section>
 
           {/* Section 4 */}
-          <section className="space-y-2">
-            <h2 className="font-bold text-slate-900 text-base flex items-center gap-2">
-              <FileText className="w-4 h-4 text-emerald-600" />
-              <span>4. Your Data Protection Rights</span>
-            </h2>
+          <section className="space-y-2.5">
+            <h3 className="text-base sm:text-lg font-semibold text-[#111111] tracking-tight">
+              4. Device Permissions
+            </h3>
             <p>
-              In accordance with international privacy laws and Google Play User Data policies, operators have the right to inspect their stored account data, request corrections, or request deletion of their account credentials at any time.
-            </p>
-            <p className="text-xs text-slate-600">
-              For complete account and associated data purge procedures, please see our dedicated{' '}
-              <button
-                type="button"
-                onClick={() => navigate('/delete-account-policy')}
-                className="text-emerald-700 font-semibold underline hover:text-emerald-800"
-              >
-                Delete Account Policy
-              </button>
-              .
+              The application may request optional permissions solely to support operational
+              tasks: push notifications and audio alerts for incoming orders, and camera access
+              for barcode or SKU verification. No camera feed is recorded or uploaded during
+              local scanning. Permissions may be adjusted or revoked at any time in your device
+              settings.
             </p>
           </section>
 
           {/* Section 5 */}
-          <section className="space-y-2 pt-2 border-t border-slate-100">
-            <h2 className="font-bold text-slate-900 text-sm flex items-center gap-2">
-              <Mail className="w-4 h-4 text-emerald-600" />
-              <span>5. Contact Our Privacy Officer</span>
-            </h2>
-            <p className="text-xs text-slate-600">
-              If you have any questions or concerns regarding our privacy practices, please contact our Data Protection Team at:
+          <section className="space-y-2.5">
+            <h3 className="text-base sm:text-lg font-semibold text-[#111111] tracking-tight">
+              5. Data Storage, Security &amp; Retention
+            </h3>
+            <p>
+              Communications between the application and backend services are encrypted in
+              transit using TLS, and stored records are protected by database encryption and
+              role-based access controls. Account and operational preferences are retained only
+              for as long as necessary to support active operations. Certain completed order and
+              billing records may be retained in restricted archives as required by applicable
+              tax, accounting, and statutory rules.
             </p>
-            <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 text-xs font-mono-code text-slate-700">
-              <div>Email: privacy@smartrun-warehouse.internal</div>
-              <div>Entity: Smartrun Warehouse Operations Ltd.</div>
+          </section>
+
+          {/* Section 6 */}
+          <section className="space-y-2.5">
+            <h3 className="text-base sm:text-lg font-semibold text-[#111111] tracking-tight">
+              6. Your Privacy Rights &amp; Account Deletion
+            </h3>
+            <p>
+              Subject to applicable law, you may request access to, correction of, or deletion
+              of your personal account information. To submit a permanent account and data
+              deletion request directly in the app, visit our{' '}
+              <Link
+                to="/delete-account-policy"
+                className="font-semibold text-[#111111] underline underline-offset-2 hover:opacity-75 transition"
+              >
+                Account Delete
+              </Link>{' '}
+              page.
+            </p>
+          </section>
+
+          {/* Section 7 */}
+          <section className="space-y-2.5">
+            <h3 className="text-base sm:text-lg font-semibold text-[#111111] tracking-tight">
+              7. Changes to This Policy
+            </h3>
+            <p>
+              We may update this Privacy Policy periodically to reflect changes in our
+              operations, technology, or regulatory requirements. Any revisions will be posted on
+              this page and take effect upon publication.
+            </p>
+          </section>
+
+          {/* Section 8 */}
+          <section className="space-y-2.5 border-t border-slate-200 pt-6">
+            <h3 className="text-base sm:text-lg font-semibold text-[#111111] tracking-tight">
+              8. Contact Our Privacy Team
+            </h3>
+            <p className="text-slate-600">
+              If you have questions about this Privacy Policy or wish to exercise your privacy
+              rights, please contact us:
+            </p>
+            <div className="space-y-1 text-slate-700 pt-1">
+              <p>
+                <span className="font-medium text-[#111111]">Email:</span>{' '}
+                privacy@smartrun-warehouse.internal
+              </p>
+              <p>
+                <span className="font-medium text-[#111111]">Entity:</span> Smartrun Warehouse
+                Operations Ltd.
+              </p>
             </div>
           </section>
-        </div>
-      </div>
+        </article>
+      </main>
     </div>
   );
 };

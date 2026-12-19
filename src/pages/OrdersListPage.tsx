@@ -24,9 +24,9 @@ import {
 import { useNotifications } from '../context/NotificationContext';
 import { useSwipeGesture } from '../hooks/useSwipeGesture';
 
-type OrderTab = 'to-pack' | 'on-the-way' | 'completed';
+type OrderTab = 'to-pack' | 'on-the-way';
 
-const TAB_ORDER: OrderTab[] = ['to-pack', 'on-the-way', 'completed'];
+const TAB_ORDER: OrderTab[] = ['to-pack', 'on-the-way'];
 
 export interface OrdersListPageProps {
   defaultTab?: 'order' | 'packing' | 'packed' | 'dispatch' | OrderTab;
@@ -43,7 +43,7 @@ interface DisplayItem {
 const getRawStatus = (order: Order): string =>
   (order.status || '').toLowerCase().trim();
 
-const mapToTab = (order: Order): OrderTab | 'cancelled' => {
+const mapToTab = (order: Order): OrderTab | 'completed' | 'cancelled' => {
   const s = getRawStatus(order);
   if (s === 'cancelled' || s === 'canceled' || s === 'rejected' || s === 'failed') {
     return 'cancelled';
@@ -196,7 +196,6 @@ export const OrdersListPage: React.FC<OrdersListPageProps> = ({ defaultTab }) =>
     ) {
       return 'on-the-way';
     }
-    if (defaultTab === 'completed') return 'completed';
 
     if (
       location.pathname === '/packing' ||
@@ -217,9 +216,6 @@ export const OrdersListPage: React.FC<OrdersListPageProps> = ({ defaultTab }) =>
       tabParam === 'on-the-way'
     ) {
       return 'on-the-way';
-    }
-    if (tabParam === 'completed' || tabParam === 'done' || tabParam === 'delivered') {
-      return 'completed';
     }
     return 'to-pack';
   }, [defaultTab, location.pathname, searchParams]);
@@ -251,8 +247,13 @@ export const OrdersListPage: React.FC<OrdersListPageProps> = ({ defaultTab }) =>
   });
 
   useEffect(() => {
+    const tabParam = searchParams.get('tab');
+    if (tabParam === 'completed' || tabParam === 'done' || tabParam === 'delivered') {
+      navigate('/delivered', { replace: true });
+      return;
+    }
     setActiveTab(resolveCurrentTab());
-  }, [resolveCurrentTab]);
+  }, [resolveCurrentTab, searchParams, navigate]);
 
   // Match mobile browser / status bar tint to grey navbar while Orders page is active
   useEffect(() => {
@@ -281,10 +282,8 @@ export const OrdersListPage: React.FC<OrdersListPageProps> = ({ defaultTab }) =>
       setActiveTab(tab);
       if (tab === 'to-pack') {
         navigate('/orders', { replace: true });
-      } else if (tab === 'on-the-way') {
-        navigate('/packing', { replace: true });
       } else {
-        navigate('/orders?tab=completed', { replace: true });
+        navigate('/packing', { replace: true });
       }
       if (typeof window !== 'undefined') {
         window.scrollTo({ top: 0, behavior: 'instant' });
@@ -419,21 +418,14 @@ export const OrdersListPage: React.FC<OrdersListPageProps> = ({ defaultTab }) =>
 
   const toPackOrders = orders.filter((o) => mapToTab(o) === 'to-pack');
   const onTheWayOrders = orders.filter((o) => mapToTab(o) === 'on-the-way');
-  const completedOrders = orders.filter((o) => mapToTab(o) === 'completed');
 
   const counts = {
     toPack: toPackOrders.length,
     onTheWay: onTheWayOrders.length,
-    completed: completedOrders.length,
   };
 
-  const activeTabIndex = TAB_ORDER.indexOf(activeTab);
   const sliderTranslateClass =
-    activeTabIndex === 0
-      ? 'translate-x-0'
-      : activeTabIndex === 1
-      ? 'translate-x-full'
-      : 'translate-x-[200%]';
+    activeTab === 'to-pack' ? 'translate-x-0' : 'translate-x-full';
 
   return (
     <div
@@ -443,11 +435,11 @@ export const OrdersListPage: React.FC<OrdersListPageProps> = ({ defaultTab }) =>
     >
       {/* Full-Bleed Grey Rectangle Navbar (matches History page navbar) */}
       <header className="fixed top-0 inset-x-0 z-30 bg-slate-200 pt-safe border-b border-slate-300 shadow-2xs rounded-none">
-        <div className="relative grid grid-cols-3 w-full max-w-7xl mx-auto h-[68px] sm:h-[76px] bg-slate-200 rounded-none no-scrollbar">
+        <div className="relative grid grid-cols-2 w-full max-w-7xl mx-auto h-[68px] sm:h-[76px] bg-slate-200 rounded-none no-scrollbar">
           {/* Seamless Sliding Burnt Orange Active Line (#d9541e) */}
           <div
             aria-hidden="true"
-            className={`absolute bottom-0 left-0 w-1/3 h-[3px] bg-[#d9541e] transition-transform duration-300 ease-out pointer-events-none ${sliderTranslateClass}`}
+            className={`absolute bottom-0 left-0 w-1/2 h-[3px] bg-[#d9541e] transition-transform duration-300 ease-out pointer-events-none ${sliderTranslateClass}`}
           />
 
           <button
@@ -493,29 +485,6 @@ export const OrdersListPage: React.FC<OrdersListPageProps> = ({ defaultTab }) =>
               }`}
             >
               {counts.onTheWay}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            id="filter-btn-completed"
-            onClick={() => handleTabChange('completed')}
-            className={`relative z-10 w-full h-full min-h-[68px] sm:min-h-[76px] px-2 rounded-none bg-transparent text-xs sm:text-sm tracking-wide flex items-center justify-center gap-1.5 cursor-pointer select-none focus:outline-none ${
-              activeTab === 'completed'
-                ? 'font-bold text-[#111111]'
-                : 'font-medium text-[#111111]/65'
-            }`}
-          >
-            <span className="truncate">Done</span>
-            <span
-              id="count-completed"
-              className={`text-xs sm:text-sm leading-none ${
-                activeTab === 'completed'
-                  ? 'font-bold text-[#111111]'
-                  : 'font-medium text-[#111111]/60'
-              }`}
-            >
-              {counts.completed}
             </span>
           </button>
         </div>
@@ -955,64 +924,6 @@ export const OrdersListPage: React.FC<OrdersListPageProps> = ({ defaultTab }) =>
                         </button>
                       </div>
                     </article>
-                  );
-                })
-              )}
-            </div>
-          )}
-
-          {/* ================= SUB-LIST: COMPLETED ================= */}
-          {activeTab === 'completed' && (
-            <div id="sublist-completed" className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-              {completedOrders.length === 0 ? (
-                <div className="md:col-span-2 bg-white rounded-2xl p-8 text-center border border-slate-100 shadow-sm">
-                  <p className="text-sm font-bold text-slate-700">No completed orders yet.</p>
-                </div>
-              ) : (
-                completedOrders.map((order) => {
-                  const items = getDisplayItems(order);
-                  const tags = getOrderTags(order, items);
-                  const paid = isPaidOnline(order);
-                  const amountLabel = getOrderAmountLabel(order);
-                  const shortId = formatShortId(order.id);
-                  const summary =
-                    items.length > 0
-                      ? items.map((i) => `${i.quantity}x ${i.name}`).join(', ')
-                      : 'View details';
-
-                  return (
-                    <Link
-                      key={order.id}
-                      to={`/orders/${order.id}`}
-                      className="bg-white/95 hover:bg-white rounded-2xl p-4 shadow-sm border border-slate-100 flex flex-col gap-2.5 transition"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span className="text-lg font-black text-slate-800 truncate">
-                            #{shortId}
-                          </span>
-                          <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-bold bg-emerald-100 text-emerald-800 shrink-0">
-                            {tags.includes('Service Booking')
-                              ? 'Service Finished'
-                              : 'Delivered & Completed'}
-                          </span>
-                        </div>
-                        <span className="text-xs font-semibold text-slate-400 shrink-0">
-                          {getElapsedLabel(order).label}
-                        </span>
-                      </div>
-
-                      <p className="text-xs text-slate-600 line-clamp-2">{summary}</p>
-
-                      <div className="flex items-center justify-between text-xs font-semibold text-slate-500 pt-1.5 border-t border-slate-100">
-                        <span>
-                          {paid ? 'Paid Online' : `Collected Cash: ${amountLabel}`}
-                        </span>
-                        <span className="text-sm font-bold text-slate-800">
-                          {amountLabel}
-                        </span>
-                      </div>
-                    </Link>
                   );
                 })
               )}

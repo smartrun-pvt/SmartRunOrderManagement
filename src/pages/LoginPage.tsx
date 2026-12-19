@@ -1,26 +1,40 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate, useLocation, Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import { supabase } from '../lib/supabaseClient';
 import {
   AlertCircle,
+  CheckCircle2,
+  Copyright,
   Eye,
   EyeOff,
-  KeyRound,
   Loader2,
   Lock,
-  LogIn,
   Mail,
   RefreshCw,
+  ShoppingBag,
 } from 'lucide-react';
 
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
 export const LoginPage: React.FC = () => {
-  const [identifier, setIdentifier] = useState('');
+  const [step, setStep] = useState<'email' | 'password'>('email');
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [showPasswordField, setShowPasswordField] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
+  const [resetLoading, setResetLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [infoMessage, setInfoMessage] = useState<string | null>(null);
+  const [isInputFocused, setIsInputFocused] = useState(false);
+  const [isKeyboardOpen, setIsKeyboardOpen] = useState(false);
+
+  const mainSheetRef = useRef<HTMLElement | null>(null);
+  const emailInputRef = useRef<HTMLInputElement | null>(null);
+  const passwordInputRef = useRef<HTMLInputElement | null>(null);
+  const blurTimerRef = useRef<number | null>(null);
+  const baseViewportRef = useRef<{ width: number; height: number } | null>(null);
 
   const { login, loginWithGoogle, retryAdminCheck, verificationError, isAdmin } = useAuth();
   const navigate = useNavigate();
@@ -46,31 +60,105 @@ export const LoginPage: React.FC = () => {
     }
   }, [verificationError]);
 
-  const normalizeEmail = (input: string): string => {
-    const trimmed = input.trim();
-    if (trimmed.includes('@')) {
-      return trimmed;
+  // Blend Android / mobile browser status bar with top yellow hero header
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const meta = document.querySelector('meta[name="theme-color"]');
+    const previousColor = meta?.getAttribute('content') || '#0f172a';
+    if (meta) {
+      meta.setAttribute('content', '#FFD100');
     }
-    // If only digits (phone number), check if known phone or fallback to standard staff email
-    const cleanDigits = trimmed.replace(/\D/g, '');
-    if (cleanDigits.length === 10) {
-      return `${cleanDigits}@smartrun.in`;
+    return () => {
+      if (meta) {
+        meta.setAttribute('content', previousColor);
+      }
+    };
+  }, []);
+
+  // Detect soft keyboard open via visualViewport resize (for mobile browsers & Android WebView)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const vv = window.visualViewport;
+    if (!vv) return;
+
+    baseViewportRef.current = { width: vv.width, height: vv.height };
+
+    const handleResize = () => {
+      const current = baseViewportRef.current;
+      // Reset baseline on orientation change or meaningful width change
+      if (!current || Math.abs(vv.width - current.width) > 80 || vv.height > current.height) {
+        baseViewportRef.current = { width: vv.width, height: vv.height };
+        setIsKeyboardOpen(false);
+        return;
+      }
+      const heightDrop = current.height - vv.height;
+      setIsKeyboardOpen(heightDrop > 110);
+    };
+
+    vv.addEventListener('resize', handleResize);
+    return () => {
+      vv.removeEventListener('resize', handleResize);
+    };
+  }, []);
+
+  // Cleanup pending blur timer on unmount
+  useEffect(() => {
+    return () => {
+      if (blurTimerRef.current !== null && typeof window !== 'undefined') {
+        window.clearTimeout(blurTimerRef.current);
+      }
+    };
+  }, []);
+
+  const shouldLiftSheet = isInputFocused || isKeyboardOpen;
+
+  // Ensure the active input stays cleanly positioned at the top of the lifted white sheet
+  useEffect(() => {
+    if (shouldLiftSheet && mainSheetRef.current) {
+      mainSheetRef.current.scrollTo({ top: 0, behavior: 'smooth' });
     }
-    return trimmed;
-  };
+  }, [shouldLiftSheet]);
 
-  const handlePasswordLogin = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    setErrorMessage(null);
+  const handleInputFocus = useCallback(() => {
+    if (blurTimerRef.current !== null && typeof window !== 'undefined') {
+      window.clearTimeout(blurTimerRef.current);
+      blurTimerRef.current = null;
+    }
+    setIsInputFocused(true);
+  }, []);
 
-    if (!identifier.trim()) {
-      setErrorMessage('Please enter your email or phone number.');
+  const handleInputBlur = useCallback(() => {
+    if (typeof window === 'undefined') {
+      setIsInputFocused(false);
       return;
     }
+    blurTimerRef.current = window.setTimeout(() => {
+      setIsInputFocused(false);
+      blurTimerRef.current = null;
+    }, 160);
+  }, []);
 
-    // If password field is not shown yet, reveal it and focus
-    if (!showPasswordField) {
-      setShowPasswordField(true);
+  const normalizedEmail = email.trim().toLowerCase();
+  const isEmailValid = EMAIL_REGEX.test(normalizedEmail);
+  const hasPassword = password.length > 0;
+  const isBusy = submitting || googleLoading || resetLoading;
+
+  const submitCurrentStep = useCallback(async () => {
+    if (isBusy) return;
+    setErrorMessage(null);
+    setInfoMessage(null);
+
+    if (step === 'email') {
+      if (!normalizedEmail || !isEmailValid) {
+        setErrorMessage('Please enter a valid email address.');
+        return;
+      }
+      setStep('password');
+      if (typeof window !== 'undefined') {
+        window.requestAnimationFrame(() => {
+          passwordInputRef.current?.focus();
+        });
+      }
       return;
     }
 
@@ -81,47 +169,81 @@ export const LoginPage: React.FC = () => {
 
     setSubmitting(true);
     try {
-      const emailToUse = normalizeEmail(identifier);
-      const candidateEmails = Array.from(
-        new Set(
-          [
-            emailToUse,
-            identifier.trim(),
-            localStorage.getItem('smartrun_staff_email'),
-            'admin@giriraj.com',
-            'mdnoor4860@gmail.com',
-          ].filter(Boolean) as string[]
-        )
-      );
-
-      let successful = false;
-      let lastError = 'Invalid password. Please check your credentials.';
-
-      for (const candidate of candidateEmails) {
-        const result = await login(candidate, password);
-        if (result.success) {
-          localStorage.setItem('smartrun_staff_email', candidate);
-          successful = true;
-          navigate(from, { replace: true });
-          break;
-        } else if (result.error && !result.error.toLowerCase().includes('invalid login')) {
-          lastError = result.error;
-        }
-      }
-
-      if (!successful) {
-        setErrorMessage(lastError);
+      const result = await login(normalizedEmail, password);
+      if (result.success) {
+        navigate(from, { replace: true });
+      } else {
+        setErrorMessage(result.error || 'Invalid email or password. Please check your credentials.');
       }
     } catch (err: any) {
-      setErrorMessage(err.message || 'An error occurred during sign in.');
+      setErrorMessage(err?.message || 'An error occurred during sign in.');
     } finally {
       setSubmitting(false);
+    }
+  }, [isBusy, step, normalizedEmail, isEmailValid, password, login, navigate, from]);
+
+  const handleFormSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    void submitCurrentStep();
+  };
+
+  const handleInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      void submitCurrentStep();
+    }
+  };
+
+  const handleBackToEmail = () => {
+    if (isBusy) return;
+    setStep('email');
+    setPassword('');
+    setShowPassword(false);
+    setInfoMessage(null);
+    if (!verificationError) {
+      setErrorMessage(null);
+    }
+    if (typeof window !== 'undefined') {
+      window.requestAnimationFrame(() => {
+        emailInputRef.current?.focus();
+      });
+    }
+  };
+
+  const handleForgotPassword = async () => {
+    if (isBusy) return;
+    setErrorMessage(null);
+    setInfoMessage(null);
+
+    if (!normalizedEmail || !isEmailValid) {
+      setStep('email');
+      setErrorMessage('Please enter a valid email address first.');
+      return;
+    }
+
+    setResetLoading(true);
+    try {
+      const redirectTo =
+        typeof window !== 'undefined' ? `${window.location.origin}/login` : undefined;
+      const { error } = await supabase.auth.resetPasswordForEmail(normalizedEmail, {
+        redirectTo,
+      });
+      if (error) {
+        setErrorMessage(error.message || 'Unable to send reset link. Please try again.');
+      } else {
+        setInfoMessage('If an account exists for this email, a password reset link has been sent.');
+      }
+    } catch (err: any) {
+      setErrorMessage(err?.message || 'Unable to send reset link. Please try again.');
+    } finally {
+      setResetLoading(false);
     }
   };
 
   const handleGoogleLogin = async () => {
-    if (googleLoading || submitting) return;
+    if (isBusy) return;
     setErrorMessage(null);
+    setInfoMessage(null);
     setGoogleLoading(true);
     try {
       const result = await loginWithGoogle();
@@ -136,6 +258,7 @@ export const LoginPage: React.FC = () => {
   };
 
   const handleRetryVerification = async () => {
+    if (isBusy) return;
     setSubmitting(true);
     setErrorMessage(null);
     try {
@@ -148,191 +271,247 @@ export const LoginPage: React.FC = () => {
         setErrorMessage(`Verification error: ${result.message}`);
       }
     } catch (err: any) {
-      setErrorMessage(err.message || 'Failed to re-verify permissions.');
+      setErrorMessage(err?.message || 'Failed to re-verify permissions.');
     } finally {
       setSubmitting(false);
     }
   };
 
   return (
-    <div className="min-h-screen bg-white sm:bg-slate-50/50 flex flex-col justify-between pt-safe-top pb-6 sm:py-6 px-4 sm:px-6 font-sans antialiased text-slate-900">
-      {/* Centered Main Container */}
-      <div className="w-full max-w-[390px] mx-auto my-auto pt-2 pb-6">
-        {/* App Logo & Brand Header */}
-        <div className="text-center">
-          {/* Yellow Rounded Icon Badge */}
+    <div className="relative h-[100dvh] w-full overflow-hidden flex flex-col lg:flex-row bg-[#FFD100] lg:bg-white font-sans antialiased text-slate-900">
+      {/* Desktop Diagonal Yellow Backdrop */}
+      <svg
+        aria-hidden="true"
+        viewBox="0 0 100 100"
+        preserveAspectRatio="none"
+        className="hidden lg:block absolute inset-0 h-full w-full pointer-events-none select-none z-0"
+      >
+        <polygon points="0,0 56,0 38,100 0,100" fill="#FFD100" />
+      </svg>
+
+      {/* Fixed Top Brand Hero (Phone: 50% at rest, gently compacts when keyboard opens) / Left Brand Panel (Desktop) */}
+      <header
+        className={`relative z-10 shrink-0 lg:w-[46%] lg:h-full bg-[#FFD100] lg:bg-transparent pt-safe flex items-center justify-center px-5 lg:py-8 lg:pl-10 lg:pr-6 transition-[height,padding] duration-250 ease-out ${
+          shouldLiftSheet
+            ? 'h-[30dvh] min-h-[170px] max-h-[240px] py-4 lg:min-h-0 lg:max-h-none'
+            : 'h-1/2 py-6'
+        }`}
+      >
+        <div
+          className={`flex items-center justify-center gap-3.5 sm:gap-4 max-w-full origin-center transition-transform duration-250 ease-out ${
+            shouldLiftSheet ? 'scale-[0.92] lg:scale-100' : 'scale-100'
+          }`}
+        >
+          {/* Dark Rounded Logo Badge with Bag Icon (matches Delivered page icon) */}
           <div
             id="brand-logo-badge"
-            className="w-20 h-20 sm:w-22 sm:h-22 rounded-3xl bg-[#FFB800] shadow-[0_8px_24px_rgba(255,184,0,0.35)] flex items-center justify-center mx-auto mb-4 border border-amber-300/60 relative overflow-hidden transition-transform hover:scale-[1.02]"
+            className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-[#0B1120] border-[2.5px] border-white shadow-[0_8px_22px_rgba(11,17,32,0.22)] flex items-center justify-center shrink-0"
           >
-            {/* Glossy top reflection */}
-            <span className="pointer-events-none absolute inset-x-0 top-0 h-[45%] bg-gradient-to-b from-white/40 via-white/10 to-transparent rounded-t-3xl" />
-            <span className="text-slate-950 font-extrabold text-sm sm:text-base tracking-tight select-none">
-              SmartRun
-            </span>
+            <ShoppingBag className="w-7 h-7 sm:w-8 sm:h-8 text-[#FFD100] stroke-[2] fill-none" />
           </div>
 
-          {/* Brand Name: Smart (black) + Run (deep teal/green) + Operation */}
-          <div className="flex items-center justify-center tracking-tight text-3xl sm:text-[34px] font-bold flex-wrap gap-x-2">
-            <div className="flex items-center">
-              <span className="font-serif text-slate-900">Smart</span>
-              <span className="font-sans text-[#007A5E] ml-0.5">Run</span>
-            </div>
-            <span className="font-sans text-slate-800 font-semibold text-2xl sm:text-[30px]">
-              Operation
-            </span>
+          {/* Brand Heading with Baloo Font (no background glow) */}
+          <div className="min-w-0">
+            <h1 className="font-baloo font-extrabold text-[#0B1120] text-[24px] sm:text-[32px] lg:text-[30px] xl:text-[36px] leading-[1.06] tracking-tight">
+              <span className="block">SmartRun:</span>
+              <span className="block">Orders Management</span>
+            </h1>
           </div>
-
-          {/* Subtitle */}
-          <p className="text-xs sm:text-[13px] text-slate-500 font-medium mt-1 tracking-normal">
-            Electrical & Construction Materials Hub
-          </p>
-
-          {/* Section Heading */}
-          <h1 className="text-xl sm:text-2xl font-bold text-slate-950 mt-7 mb-6">
-            Sign in
-          </h1>
         </div>
+      </header>
 
-        {/* Feedback Alerts */}
-        {errorMessage && (
-          <div
-            id="login-error-alert"
-            className="mb-5 p-3.5 bg-rose-50 border border-rose-200 text-rose-900 text-xs sm:text-sm rounded-xl flex flex-col gap-2 animate-in fade-in"
-          >
-            <div className="flex items-start gap-2">
-              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-              <div className="leading-snug flex-1">{errorMessage}</div>
-            </div>
-            <button
-              type="button"
-              onClick={handleRetryVerification}
-              disabled={submitting}
-              className="self-start inline-flex items-center gap-1.5 px-2.5 py-1 bg-rose-100 hover:bg-rose-200 text-rose-900 border border-rose-300 font-mono-code text-[11px] uppercase tracking-wider rounded-md transition cursor-pointer disabled:opacity-50"
+      {/* Scrollable White Sheet (Phone: lifts smoothly with keyboard, hidden scrollbar) / Right White Panel (Desktop) */}
+      <main
+        ref={mainSheetRef}
+        className="relative z-20 flex-1 min-h-0 lg:h-full lg:w-[54%] bg-white rounded-t-[28px] lg:rounded-none overflow-y-auto overscroll-contain no-scrollbar flex flex-col shadow-[0_-6px_28px_rgba(11,17,32,0.08)] lg:shadow-none"
+      >
+        <div className="w-full max-w-[420px] mx-auto px-6 sm:px-8 pt-6 sm:pt-8 lg:my-auto pb-5">
+          {/* Inline Error Alert */}
+          {errorMessage && (
+            <div
+              id="login-error-alert"
+              role="alert"
+              className="mb-6 p-3.5 bg-rose-50 border border-rose-200 text-rose-900 text-xs sm:text-sm rounded-xl flex flex-col gap-2"
             >
-              <RefreshCw className={`w-3 h-3 ${submitting ? 'animate-spin' : ''}`} />
-              <span>Retry</span>
-            </button>
-          </div>
-        )}
-
-
-
-        {/* Login Form */}
-        <form onSubmit={handlePasswordLogin} className="space-y-5">
-          {/* EMAIL Input Section */}
-          <div className="text-left">
-            <label
-              htmlFor="email-input"
-              className="block font-bold text-xs text-slate-900 uppercase tracking-wider mb-2"
-            >
-              EMAIL
-            </label>
-            <div className="flex items-center gap-3 pb-2 border-b border-slate-300 focus-within:border-amber-500 transition-colors">
-              <Mail className="w-5 h-5 text-slate-400 shrink-0" />
-              <input
-                id="email-input"
-                type="email"
-                autoComplete="email"
-                value={identifier}
-                onChange={(e) => setIdentifier(e.target.value)}
-                placeholder="your@email.com"
-                className="w-full bg-transparent text-slate-900 placeholder:text-slate-400 text-sm sm:text-base outline-none"
-              />
-            </div>
-          </div>
-
-          {/* Password Input (Smoothly revealed for entering password) */}
-          {showPasswordField && (
-            <div className="text-left animate-in fade-in slide-in-from-top-1 duration-200">
-              <div className="flex items-center justify-between mb-2">
-                <label
-                  htmlFor="password-input"
-                  className="block font-bold text-xs text-slate-900 uppercase tracking-wider"
-                >
-                  PASSWORD
-                </label>
+              <div className="flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <div className="leading-snug flex-1 break-words">{errorMessage}</div>
+              </div>
+              {verificationError && (
                 <button
                   type="button"
-                  onClick={() => setShowPasswordField(false)}
-                  className="text-[11px] text-slate-400 hover:text-slate-600"
+                  onClick={handleRetryVerification}
+                  disabled={isBusy}
+                  className="self-start inline-flex items-center gap-1.5 px-2.5 py-1 bg-rose-100 hover:bg-rose-200 text-rose-900 border border-rose-300 font-mono-code text-[11px] uppercase tracking-wider rounded-md transition cursor-pointer disabled:opacity-50"
                 >
-                  Hide
+                  <RefreshCw className={`w-3 h-3 ${submitting ? 'animate-spin' : ''}`} />
+                  <span>Retry</span>
                 </button>
-              </div>
-              <div className="flex items-center gap-3 pb-2 border-b border-slate-300 focus-within:border-amber-500 transition-colors">
-                <Lock className="w-5 h-5 text-slate-400 shrink-0" />
-                <input
-                  id="password-input"
-                  type={showPassword ? 'text' : 'password'}
-                  autoComplete="current-password"
-                  autoFocus
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Enter your password"
-                  className="w-full bg-transparent text-slate-900 placeholder:text-slate-400 text-sm sm:text-base outline-none"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword(!showPassword)}
-                  className="text-slate-400 hover:text-slate-600 p-0.5 transition cursor-pointer"
-                  aria-label={showPassword ? 'Hide password' : 'Show password'}
-                >
-                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
+              )}
             </div>
           )}
 
-          {/* Primary Action Button: First shows Password, then reveals password section, and when password filled shows Login */}
-          <button
-            id="login-password-btn"
-            type="submit"
-            disabled={submitting}
-            className="w-full h-12 rounded-full bg-[#FFB800] hover:bg-[#F59E0B] text-slate-950 font-bold text-sm sm:text-[15px] shadow-[0_4px_16px_rgba(255,184,0,0.32)] flex items-center justify-center gap-2 transition-all active:scale-[0.98] cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
-          >
-            {submitting ? (
-              <>
-                <Loader2 className="w-4 h-4 animate-spin text-slate-950" />
-                <span>Authenticating...</span>
-              </>
-            ) : showPasswordField && password.trim() ? (
-              <>
-                <LogIn className="w-4 h-4 text-slate-950" />
-                <span>Login</span>
-              </>
+          {/* Inline Success / Info Alert */}
+          {infoMessage && (
+            <div
+              id="login-info-alert"
+              role="status"
+              className="mb-6 p-3.5 bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs sm:text-sm rounded-xl flex items-start gap-2"
+            >
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+              <div className="leading-snug flex-1 break-words">{infoMessage}</div>
+            </div>
+          )}
+
+          {/* Progressive Two-Step Email -> Password Login Form */}
+          <form onSubmit={handleFormSubmit} className="space-y-5" noValidate>
+            {step === 'email' ? (
+              <div className="text-left">
+                <label
+                  htmlFor="email-input"
+                  className="block text-[13px] font-semibold text-slate-800 mb-2.5"
+                >
+                  Email
+                </label>
+                <div className="flex items-center gap-3 pb-2.5 border-b border-slate-300 focus-within:border-slate-900 transition-colors">
+                  <Mail className="w-[18px] h-[18px] text-slate-700 shrink-0" />
+                  <input
+                    ref={emailInputRef}
+                    id="email-input"
+                    type="email"
+                    autoComplete="email"
+                    inputMode="email"
+                    enterKeyHint="next"
+                    value={email}
+                    onFocus={handleInputFocus}
+                    onBlur={handleInputBlur}
+                    onKeyDown={handleInputKeyDown}
+                    onChange={(e) => {
+                      setEmail(e.target.value);
+                      if (errorMessage && !verificationError) setErrorMessage(null);
+                    }}
+                    placeholder="Enter your email address"
+                    className="w-full bg-transparent text-slate-900 placeholder:text-slate-400 text-[15px] font-medium outline-none"
+                  />
+                </div>
+              </div>
             ) : (
-              <>
-                <KeyRound className="w-4 h-4 text-slate-950" />
-                <span>Password</span>
-              </>
+              <div className="text-left">
+                <label
+                  htmlFor="password-input"
+                  className="block text-[13px] font-semibold text-slate-800 mb-2.5"
+                >
+                  Password
+                </label>
+                <div className="flex items-center gap-3 pb-2.5 border-b border-slate-300 focus-within:border-slate-900 transition-colors">
+                  <Lock className="w-[18px] h-[18px] text-slate-700 shrink-0" />
+                  <input
+                    ref={passwordInputRef}
+                    id="password-input"
+                    type={showPassword ? 'text' : 'password'}
+                    autoComplete="current-password"
+                    enterKeyHint="go"
+                    autoFocus
+                    value={password}
+                    onFocus={handleInputFocus}
+                    onBlur={handleInputBlur}
+                    onKeyDown={handleInputKeyDown}
+                    onChange={(e) => {
+                      setPassword(e.target.value);
+                      if (errorMessage && !verificationError) setErrorMessage(null);
+                    }}
+                    placeholder="Enter your password"
+                    className="w-full bg-transparent text-slate-900 placeholder:text-slate-400 text-[15px] font-medium outline-none"
+                  />
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    className="text-slate-400 hover:text-slate-700 p-0.5 transition cursor-pointer shrink-0"
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+                <div className="mt-2.5 flex items-center justify-between gap-2">
+                  <button
+                    id="login-change-email-btn"
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={handleBackToEmail}
+                    disabled={isBusy}
+                    className="text-[12px] font-medium text-slate-500 hover:text-slate-900 no-underline transition cursor-pointer disabled:opacity-50"
+                  >
+                    Change Email
+                  </button>
+                  <button
+                    id="login-forgot-password-btn"
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={handleForgotPassword}
+                    disabled={isBusy}
+                    className="text-[12px] font-medium text-slate-500 hover:text-slate-900 no-underline transition cursor-pointer disabled:opacity-50"
+                  >
+                    {resetLoading ? 'Sending...' : 'Forgot'}
+                  </button>
+                </div>
+              </div>
             )}
-          </button>
-        </form>
 
-        {/* Divider: OR CONTINUE WITH */}
-        <div className="relative my-6">
-          <div className="absolute inset-0 flex items-center">
-            <div className="w-full border-t border-slate-200" />
-          </div>
-          <div className="relative flex justify-center text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-            <span className="bg-white sm:bg-slate-50/50 px-3">OR CONTINUE WITH</span>
-          </div>
-        </div>
+            {/* Show Continue only once valid email is entered */}
+            {step === 'email' && isEmailValid && (
+              <button
+                id="login-continue-btn"
+                type="submit"
+                disabled={isBusy}
+                className="w-full h-12 rounded-xl bg-[#FFD100] hover:bg-[#f2c600] text-[#0B1120] font-semibold text-[15px] shadow-[0_4px_14px_rgba(255,209,0,0.35)] flex items-center justify-center gap-2 transition-all active:scale-[0.99] cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+              >
+                <span>Continue</span>
+              </button>
+            )}
 
-        {/* Alternative Action: Google Sign-In Button */}
-        <div className="space-y-2.5">
+            {/* Show Sign In only once password is typed */}
+            {step === 'password' && hasPassword && (
+              <button
+                id="login-email-btn"
+                type="submit"
+                disabled={isBusy}
+                className="w-full h-12 rounded-xl bg-[#FFD100] hover:bg-[#f2c600] text-[#0B1120] font-semibold text-[15px] shadow-[0_4px_14px_rgba(255,209,0,0.35)] flex items-center justify-center gap-2 transition-all active:scale-[0.99] cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+              >
+                {submitting ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>Signing In...</span>
+                  </>
+                ) : (
+                  <span>Sign In</span>
+                )}
+              </button>
+            )}
+          </form>
+
+          {/* Subtle Divider */}
+          <div className="relative my-5">
+            <div className="absolute inset-0 flex items-center" aria-hidden="true">
+              <div className="w-full border-t border-slate-200" />
+            </div>
+            <div className="relative flex justify-center text-[11px] font-medium uppercase tracking-wider text-slate-400">
+              <span className="bg-white px-3">or</span>
+            </div>
+          </div>
+
+          {/* Google Sign-In Button */}
           <button
             id="google-login-btn"
             type="button"
-            disabled={googleLoading || submitting}
+            disabled={isBusy}
             onClick={handleGoogleLogin}
-            className="w-full h-11 sm:h-12 rounded-full border border-slate-200 hover:border-slate-300 bg-white hover:bg-slate-50 text-slate-800 font-medium text-xs sm:text-sm flex items-center justify-center gap-2.5 transition-all shadow-2xs active:scale-[0.99] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+            className="w-full h-12 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-[14px] font-semibold shadow-2xs flex items-center justify-center gap-2.5 transition-all active:scale-[0.99] cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
           >
             {googleLoading ? (
               <Loader2 className="w-4 h-4 animate-spin text-slate-600" />
             ) : (
-              <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+              <svg className="w-[18px] h-[18px] shrink-0" viewBox="0 0 24 24" aria-hidden="true">
                 <path
                   fill="#4285F4"
                   d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
@@ -351,30 +530,37 @@ export const LoginPage: React.FC = () => {
                 />
               </svg>
             )}
-            <span>Google</span>
+            <span>{googleLoading ? 'Connecting to Google...' : 'Continue with Google'}</span>
           </button>
-        </div>
-      </div>
 
-      {/* Footer: Terms of service and Privacy policy */}
-      <footer className="text-center pt-4 pb-2">
-        <p className="text-[11px] sm:text-xs text-slate-500">
-          You agree to our{' '}
-          <Link
-            to="/terms-of-service"
-            className="text-slate-700 hover:text-slate-900 underline underline-offset-2 font-medium"
-          >
-            Terms of service
-          </Link>{' '}
-          and{' '}
-          <Link
-            to="/privacy-policy"
-            className="text-slate-700 hover:text-slate-900 underline underline-offset-2 font-medium"
-          >
-            Privacy policy
-          </Link>
-        </p>
-      </footer>
+          {/* Simple Agreement Line (No Checkboxes / No Box) */}
+          <p className="mt-5 text-center text-[12px] text-slate-500 leading-relaxed">
+            By signing in, you agree to our{' '}
+            <Link
+              to="/privacy-policy"
+              className="text-slate-900 font-semibold no-underline hover:text-slate-700"
+            >
+              Privacy Policy
+            </Link>{' '}
+            and{' '}
+            <Link
+              to="/terms-of-service"
+              className="text-slate-900 font-semibold no-underline hover:text-slate-700"
+            >
+              Terms of Service
+            </Link>
+            .
+          </p>
+        </div>
+
+        {/* Footer (Matching Reference Screenshot) */}
+        <footer className="mt-auto pt-4 pb-safe px-6 text-center shrink-0">
+          <div className="inline-flex items-center justify-center gap-1.5 text-[12px] text-slate-500 pb-2">
+            <Copyright className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+            <span>2026 SmartRun Material Pvt. Ltd.</span>
+          </div>
+        </footer>
+      </main>
     </div>
   );
 };

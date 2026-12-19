@@ -1,280 +1,336 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  ArrowLeft,
-  UserX,
-  AlertTriangle,
+  Check,
   CheckCircle2,
-  Trash2,
-  Shield,
-  Clock,
-  FileSpreadsheet,
-  Mail,
-  ExternalLink,
+  ChevronDown,
+  ChevronLeft,
+  Copy,
+  UserX,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 
+const PRESET_REASONS = [
+  'Resigning or changing operational role',
+  'No longer using Smartrun warehouse app',
+  'Privacy or data retention concerns',
+  'Switching to a different operator account',
+  'Other',
+];
+
 export const DeleteAccountPolicyPage: React.FC = () => {
   const navigate = useNavigate();
-  const { user, signOut } = useAuth();
+  const { user, logout } = useAuth();
 
-  const [confirmEmail, setConfirmEmail] = useState(user?.email || '');
-  const [reason, setReason] = useState('Resigning or changing operational role');
+  const [reason, setReason] = useState(PRESET_REASONS[0]);
+  const [otherReason, setOtherReason] = useState('');
+  const [confirmText, setConfirmText] = useState('');
   const [understandChecked, setUnderstandChecked] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [successNotice, setSuccessNotice] = useState(false);
+
+  // Match mobile browser / Android status bar tint to grey navbar
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const meta = document.querySelector('meta[name="theme-color"]');
+    const previousColor = meta?.getAttribute('content') || '#0f172a';
+    if (meta) {
+      meta.setAttribute('content', '#e2e8f0');
+    }
+    return () => {
+      if (meta) {
+        meta.setAttribute('content', previousColor);
+      }
+    };
+  }, []);
 
   const handleBack = () => {
     if (window.history.length > 1) {
       navigate(-1);
     } else {
-      navigate('/login');
+      navigate('/profile');
     }
   };
 
+  const handleCopyDeleteWord = async () => {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText('Delete');
+      } else {
+        const helper = document.createElement('textarea');
+        helper.value = 'Delete';
+        helper.setAttribute('readonly', '');
+        helper.style.position = 'fixed';
+        helper.style.opacity = '0';
+        document.body.appendChild(helper);
+        helper.select();
+        document.execCommand('copy');
+        document.body.removeChild(helper);
+      }
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      setErrorMessage('Could not copy automatically. Please type Delete manually.');
+    }
+  };
+
+  const isConfirmMatch = confirmText.trim().toLowerCase() === 'delete';
+  const isOtherValid = reason !== 'Other' || otherReason.trim().length > 0;
+  const canSubmit = !submitting && isConfirmMatch && understandChecked && isOtherValid;
+
   const handleSubmitDeletion = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!confirmEmail.trim()) {
-      alert('Please enter your account email to confirm deletion request.');
+    if (submitting) return;
+    setErrorMessage(null);
+
+    if (reason === 'Other' && !otherReason.trim()) {
+      setErrorMessage('Please enter your reason for deleting the account.');
       return;
     }
 
-    if (user?.email && confirmEmail.trim().toLowerCase() !== user.email.toLowerCase()) {
-      alert('Please enter your exact account email to confirm deletion request.');
+    if (!isConfirmMatch) {
+      setErrorMessage('Please type Delete to confirm.');
+      return;
+    }
+
+    if (!understandChecked) {
+      setErrorMessage('Please confirm that you understand this action is irreversible.');
       return;
     }
 
     setSubmitting(true);
+    const finalReason = reason === 'Other' ? otherReason.trim() : reason;
 
-    // Record deletion request in audit queue
     try {
       const requests = JSON.parse(
         localStorage.getItem('smartrun_account_deletion_requests') || '[]'
       );
-      requests.push({
-        email: confirmEmail.trim().toLowerCase(),
-        reason,
-        requestedAt: new Date().toISOString(),
-        status: 'pending_purge',
-      });
-      localStorage.setItem('smartrun_account_deletion_requests', JSON.stringify(requests));
+      if (Array.isArray(requests)) {
+        requests.push({
+          email: (user?.email || '').trim().toLowerCase(),
+          reason: finalReason,
+          requestedAt: new Date().toISOString(),
+          status: 'pending_purge',
+        });
+        localStorage.setItem('smartrun_account_deletion_requests', JSON.stringify(requests));
+      }
     } catch {
-      // ignore
+      // Ignore storage errors and proceed safely
     }
 
-    setTimeout(async () => {
+    window.setTimeout(async () => {
       setSubmitting(false);
       setSuccessNotice(true);
       if (user) {
-        setTimeout(async () => {
-          await signOut();
-          navigate('/login');
-        }, 3000);
+        window.setTimeout(async () => {
+          try {
+            await logout();
+          } catch {
+            // Ensure navigation even if sign-out encounters a transient error
+          }
+          navigate('/login', { replace: true });
+        }, 2500);
       }
-    }, 1200);
+    }, 900);
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 pb-20">
-      {/* Sticky Header */}
-      <div className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200 shadow-2xs px-4 pt-safe-header pb-3.5">
-        <div className="max-w-2xl mx-auto flex items-center gap-3">
+    <div className="min-h-screen bg-white text-[#111111] font-sans">
+      {/* Fixed Grey Navbar with Android status bar safe-area padding */}
+      <header
+        id="delete-account-navbar"
+        className="fixed top-0 inset-x-0 z-30 bg-slate-200 border-b border-slate-300 shadow-2xs pt-safe"
+      >
+        <div className="max-w-xl mx-auto px-4 h-[56px] sm:h-[60px] flex items-center gap-2.5">
           <button
             id="delete-account-back-btn"
             type="button"
             onClick={handleBack}
-            className="p-1.5 -ml-1.5 rounded-full hover:bg-slate-100 active:scale-90 transition cursor-pointer text-slate-700"
             aria-label="Back"
+            className="w-9 h-9 -ml-2 flex items-center justify-center text-[#111111] active:opacity-60 transition cursor-pointer shrink-0"
           >
-            <ArrowLeft className="w-5 h-5 stroke-[2.2]" />
+            <ChevronLeft className="w-6 h-6 stroke-[2]" />
           </button>
-          <div>
-            <div className="flex items-center gap-2">
-              <h1 className="text-base sm:text-lg font-bold text-slate-900 leading-tight">
-                Delete Account & Data
-              </h1>
-              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-rose-50 text-rose-700 border border-rose-200">
-                Play Store Policy
-              </span>
-            </div>
-            <p className="text-[11px] text-slate-500">
-              Account and personal data deletion standards & deletion request form
-            </p>
-          </div>
+
+          <h1 className="text-[17px] sm:text-lg font-semibold text-[#111111] tracking-tight leading-none truncate">
+            Account Delete
+          </h1>
         </div>
-      </div>
+      </header>
 
-      {/* Main Content */}
-      <div className="max-w-2xl mx-auto p-4 space-y-5">
-        <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-2xs space-y-6 text-sm text-slate-700 leading-relaxed">
-          {/* Policy Compliance Overview */}
-          <div className="p-4 rounded-xl bg-rose-50/80 border border-rose-200/80 flex items-start gap-3">
-            <UserX className="w-5 h-5 text-rose-700 shrink-0 mt-0.5" />
-            <div className="text-xs text-rose-950 leading-normal">
-              <span className="font-bold block mb-1">
-                Google Play Store Account Deletion Policy Compliance
-              </span>
-              In accordance with Google Play’s user data policy, Smartrun provides all users with transparent account deletion rights. You can request deletion of your account credentials, preferences, and personal data directly within this application or via our external web portal.
+      {/* Main Minimalist Content (no outer card box) */}
+      <main className="pt-safe">
+        <div className="max-w-xl mx-auto px-5 pt-[76px] sm:pt-[84px] pb-12">
+          {/* Heading + Logo + Short Description */}
+          <div className="space-y-2.5">
+            <div className="flex items-center gap-2.5">
+              <UserX className="w-6 h-6 text-red-600 stroke-[2] shrink-0" />
+              <h2 className="text-xl sm:text-2xl font-bold text-[#111111] tracking-tight">
+                Account Delete
+              </h2>
             </div>
+
+            <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+              Submitting this request disables your login, revokes active sessions, and permanently deletes your account and personal data within 30 days.
+            </p>
           </div>
 
-          {/* Scope of Deletion */}
-          <section className="space-y-3">
-            <h2 className="font-bold text-slate-900 text-base flex items-center gap-2">
-              <Trash2 className="w-4 h-4 text-rose-600" />
-              <span>1. What Data Will Be Permanently Deleted</span>
-            </h2>
-            <p className="text-xs text-slate-600">
-              Upon approval and verification of your deletion request, the following information will be permanently scrubbed from our active production databases:
-            </p>
-            <ul className="list-disc pl-5 space-y-1 text-slate-600 text-xs">
-              <li>Operator authentication credentials, profile names, and linked Google tokens.</li>
-              <li>Stored mobile phone numbers and contact preferences.</li>
-              <li>Custom notification settings, sound melody choices, and device push tokens.</li>
-              <li>Local offline caches and operator activity session identifiers.</li>
-            </ul>
-          </section>
-
-          {/* Legally Retained Data */}
-          <section className="space-y-3">
-            <h2 className="font-bold text-slate-900 text-base flex items-center gap-2">
-              <FileSpreadsheet className="w-4 h-4 text-amber-600" />
-              <span>2. Data Retained for Legal & Tax Compliance</span>
-            </h2>
-            <p className="text-xs text-slate-600">
-              Under applicable statutory, commercial, and tax regulations, certain historical transactional logs must be preserved for audited periods (e.g. past completed invoice manifests, tax records). These records are disassociated from your personal identity and stored in restricted, anonymized audit archives.
-            </p>
-          </section>
-
-          {/* Timeframe */}
-          <section className="space-y-2">
-            <h2 className="font-bold text-slate-900 text-base flex items-center gap-2">
-              <Clock className="w-4 h-4 text-slate-700" />
-              <span>3. Deletion Processing Timeframe</span>
-            </h2>
-            <p className="text-xs text-slate-600">
-              Account access is suspended immediately upon request submission. Personal data deletion across primary servers and automated backup rotation is completed within <strong>30 days</strong>, as stipulated by Google Play data protection guidelines.
-            </p>
-          </section>
-
-          {/* Web URL deletion requirement */}
-          <section className="p-3.5 bg-slate-50 rounded-xl border border-slate-200 text-xs text-slate-600 space-y-1.5">
-            <div className="font-semibold text-slate-900 flex items-center gap-1.5">
-              <ExternalLink className="w-3.5 h-3.5 text-slate-500" />
-              <span>Web-Based Deletion Request (Without Reinstalling App)</span>
-            </div>
-            <p>
-              Users who have uninstalled the application or cannot access their mobile device may also submit an account deletion request via email to{' '}
-              <span className="font-mono-code text-slate-800 font-semibold">
-                account-deletion@smartrun-warehouse.internal
-              </span>{' '}
-              specifying their registered account email.
-            </p>
-          </section>
-
-          {/* Self-Service Deletion Form */}
-          <div
-            id="account-deletion-form-card"
-            className="pt-4 border-t border-slate-200 space-y-4"
-          >
-            <div className="flex items-center gap-2">
-              <AlertTriangle className="w-5 h-5 text-rose-600" />
-              <h3 className="font-bold text-slate-900 text-base">
-                Request Account Deletion (In-App)
-              </h3>
-            </div>
-            <p className="text-xs text-slate-600">
-              Submitting this request will disable your login, revoke active session tokens, and queue your profile for permanent deletion.
-            </p>
-
-            {successNotice ? (
-              <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-900 flex items-center gap-2.5 animate-in fade-in">
-                <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
-                <div>
-                  <span className="font-bold block">Deletion Request Submitted</span>
-                  Your account has been scheduled for permanent purge. Signing you out now...
-                </div>
+          {successNotice ? (
+            <div
+              id="account-deletion-success"
+              className="mt-8 pt-6 border-t border-slate-200 flex items-start gap-3 text-sm text-emerald-800"
+            >
+              <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-semibold text-[#111111]">Deletion Request Submitted</p>
+                <p className="text-xs sm:text-sm text-slate-600 mt-1">
+                  Your account has been scheduled for permanent deletion. Signing you out now...
+                </p>
               </div>
-            ) : (
-              <form onSubmit={handleSubmitDeletion} className="space-y-3.5">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Reason for Deletion
-                  </label>
+            </div>
+          ) : (
+            <form
+              id="account-deletion-form-card"
+              onSubmit={handleSubmitDeletion}
+              className="mt-8 space-y-6"
+              noValidate
+            >
+              {/* Reason of deletion sub-heading + minimalist horizontal line dropdown */}
+              <div>
+                <label
+                  htmlFor="delete-reason-select"
+                  className="block text-sm font-semibold text-[#111111] mb-2"
+                >
+                  Reason of deletion
+                </label>
+
+                <div className="relative">
                   <select
+                    id="delete-reason-select"
                     value={reason}
-                    onChange={(e) => setReason(e.target.value)}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-800"
+                    onChange={(e) => {
+                      setReason(e.target.value);
+                      if (e.target.value !== 'Other') {
+                        setOtherReason('');
+                      }
+                      if (errorMessage) setErrorMessage(null);
+                    }}
+                    className="w-full appearance-none bg-transparent pl-3.5 pr-9 py-2.5 text-sm text-[#111111] border border-slate-300 rounded-md focus:outline-none focus:border-[#111111] transition-colors cursor-pointer"
                   >
-                    <option value="Resigning or changing operational role">
-                      Resigning or changing operational role
-                    </option>
-                    <option value="No longer using Smartrun warehouse app">
-                      No longer using Smartrun warehouse app
-                    </option>
-                    <option value="Privacy or data retention concerns">
-                      Privacy or data retention concerns
-                    </option>
-                    <option value="Switching to a different operator account">
-                      Switching to a different operator account
-                    </option>
-                    <option value="Other">Other</option>
+                    {PRESET_REASONS.map((option) => (
+                      <option key={option} value={option}>
+                        {option}
+                      </option>
+                    ))}
                   </select>
+                  <ChevronDown className="w-4 h-4 text-slate-600 pointer-events-none absolute right-3 top-1/2 -translate-y-1/2" />
                 </div>
 
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    {user?.email ? (
+                {/* Resizable box shown only when "Other" is selected */}
+                {reason === 'Other' && (
+                  <div className="mt-3">
+                    <textarea
+                      id="delete-reason-other-input"
+                      rows={3}
+                      value={otherReason}
+                      onChange={(e) => {
+                        setOtherReason(e.target.value);
+                        if (errorMessage) setErrorMessage(null);
+                      }}
+                      placeholder="Write your reason..."
+                      maxLength={240}
+                      className="w-full min-h-[84px] max-h-[240px] resize-y px-3.5 py-2.5 text-sm text-[#111111] placeholder:text-slate-400 bg-transparent border border-slate-300 rounded-md focus:outline-none focus:border-[#111111] transition-colors leading-relaxed"
+                    />
+                  </div>
+                )}
+              </div>
+
+              {/* Type Delete [copy button] to confirm: + input box */}
+              <div className="space-y-2.5">
+                <div className="flex items-center flex-wrap gap-1.5 text-sm text-slate-700">
+                  <span>Type</span>
+                  <span className="font-bold text-[#111111]">Delete</span>
+                  <button
+                    id="btn-copy-delete-word"
+                    type="button"
+                    onClick={handleCopyDeleteWord}
+                    aria-label="Copy Delete"
+                    title={copied ? 'Copied' : 'Copy Delete'}
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 text-xs text-slate-600 hover:text-[#111111] active:opacity-60 transition cursor-pointer"
+                  >
+                    {copied ? (
                       <>
-                        Type your email (<span className="font-mono text-slate-900 font-bold">{user.email}</span>) to confirm:
+                        <Check className="w-3.5 h-3.5 text-emerald-600" />
+                        <span className="text-emerald-600 font-medium">Copied</span>
                       </>
                     ) : (
-                      <>Enter your registered account email to request deletion:</>
+                      <Copy className="w-3.5 h-3.5" />
                     )}
-                  </label>
-                  <input
-                    type="email"
-                    required
-                    value={confirmEmail}
-                    onChange={(e) => setConfirmEmail(e.target.value)}
-                    placeholder="Enter your exact email"
-                    className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-rose-500/20 focus:border-rose-500 font-mono-code"
-                  />
-                </div>
-
-                <div className="flex items-start gap-2 pt-1">
-                  <input
-                    id="chk-understand"
-                    type="checkbox"
-                    required
-                    checked={understandChecked}
-                    onChange={(e) => setUnderstandChecked(e.target.checked)}
-                    className="mt-0.5 accent-rose-600 rounded cursor-pointer"
-                  />
-                  <label
-                    htmlFor="chk-understand"
-                    className="text-xs text-slate-600 cursor-pointer select-none"
-                  >
-                    I understand that this action is irreversible and will permanently delete my operator account and credentials.
-                  </label>
-                </div>
-
-                <div className="pt-2 flex justify-end">
-                  <button
-                    id="btn-submit-account-deletion"
-                    type="submit"
-                    disabled={submitting || !understandChecked || !confirmEmail}
-                    className="px-5 py-2.5 bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white font-semibold text-xs rounded-xl shadow-2xs transition active:scale-95 cursor-pointer flex items-center gap-1.5"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>{submitting ? 'Submitting Request...' : 'Submit Deletion Request'}</span>
                   </button>
+                  <span>to confirm:</span>
                 </div>
-              </form>
-            )}
-          </div>
+
+                <input
+                  id="input-confirm-delete-word"
+                  type="text"
+                  autoComplete="off"
+                  autoCapitalize="none"
+                  value={confirmText}
+                  onChange={(e) => {
+                    setConfirmText(e.target.value);
+                    if (errorMessage) setErrorMessage(null);
+                  }}
+                  placeholder="Type Delete"
+                  className="w-full px-3.5 py-2.5 text-sm text-[#111111] placeholder:text-slate-400 bg-transparent border border-slate-300 rounded-md focus:outline-none focus:border-[#111111] transition-colors"
+                />
+              </div>
+
+              {/* Agree checkbox line */}
+              <label
+                htmlFor="chk-understand"
+                className="flex items-start gap-2.5 cursor-pointer select-none pt-1"
+              >
+                <input
+                  id="chk-understand"
+                  type="checkbox"
+                  checked={understandChecked}
+                  onChange={(e) => {
+                    setUnderstandChecked(e.target.checked);
+                    if (errorMessage) setErrorMessage(null);
+                  }}
+                  className="mt-0.5 w-4 h-4 accent-red-600 cursor-pointer shrink-0"
+                />
+                <span className="text-xs sm:text-sm text-slate-600 leading-snug">
+                  I understand that this action is irreversible and will permanently delete my account and credentials.
+                </span>
+              </label>
+
+              {errorMessage && (
+                <p
+                  role="alert"
+                  className="text-xs font-medium text-red-600"
+                >
+                  {errorMessage}
+                </p>
+              )}
+
+              {/* Centered full-width Delete Account button (touches both ends on phone with page margin) */}
+              <div className="pt-2 flex justify-center">
+                <button
+                  id="btn-submit-account-deletion"
+                  type="submit"
+                  disabled={!canSubmit}
+                  className="w-full py-3.5 px-4 bg-red-600 hover:bg-red-700 disabled:bg-red-300 disabled:cursor-not-allowed text-white font-semibold text-sm text-center rounded-md transition active:scale-[0.99] cursor-pointer"
+                >
+                  {submitting ? 'Deleting Account...' : 'Delete Account'}
+                </button>
+              </div>
+            </form>
+          )}
         </div>
-      </div>
+      </main>
     </div>
   );
 };

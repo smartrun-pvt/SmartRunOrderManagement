@@ -1,9 +1,24 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ArrowLeft, RefreshCw, ShieldCheck, Clock, FileCheck } from 'lucide-react';
+import { ChevronLeft } from 'lucide-react';
 
 export const RefundPolicyPage: React.FC = () => {
   const navigate = useNavigate();
+
+  // Match mobile browser / Android status bar tint to grey navbar
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const meta = document.querySelector('meta[name="theme-color"]');
+    const previousColor = meta?.getAttribute('content') || '#0f172a';
+    if (meta) {
+      meta.setAttribute('content', '#e2e8f0');
+    }
+    return () => {
+      if (meta) {
+        meta.setAttribute('content', previousColor);
+      }
+    };
+  }, []);
 
   const handleBack = () => {
     if (window.history.state && window.history.state.idx > 0) {
@@ -14,72 +29,132 @@ export const RefundPolicyPage: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 pb-20">
-      {/* Sticky Header */}
-      <div className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200 shadow-2xs px-4 pt-safe-header pb-3.5">
-        <div className="max-w-2xl mx-auto flex items-center gap-3">
+    <div className="min-h-screen bg-white text-[#111111] font-sans">
+      {/* Fixed Grey Navbar with Android status bar safe-area padding */}
+      <header
+        id="refund-policy-navbar"
+        className="fixed top-0 inset-x-0 z-30 bg-slate-200 border-b border-slate-300 shadow-2xs pt-safe"
+      >
+        <div className="max-w-3xl mx-auto px-4 sm:px-8 h-[56px] sm:h-[60px] flex items-center gap-2.5">
           <button
             id="refund-policy-back-btn"
             type="button"
             onClick={handleBack}
-            className="p-1.5 -ml-1.5 rounded-full hover:bg-slate-100 active:scale-90 transition cursor-pointer text-slate-700"
             aria-label="Back"
+            className="w-9 h-9 -ml-2 flex items-center justify-center text-[#111111] active:opacity-60 transition cursor-pointer shrink-0"
           >
-            <ArrowLeft className="w-5 h-5 stroke-[2.2]" />
+            <ChevronLeft className="w-6 h-6 stroke-[2]" />
           </button>
-          <div>
-            <h1 className="text-base sm:text-lg font-bold text-slate-900 leading-tight">
-              Refund & Cancellation Policy
-            </h1>
-            <p className="text-[11px] text-slate-500">
-              Warehouse fulfillment reversal and order refund operational guidelines
-            </p>
-          </div>
+
+          <h1 className="text-[17px] sm:text-lg font-semibold text-[#111111] tracking-tight leading-none truncate">
+            Refund Policy
+          </h1>
         </div>
-      </div>
+      </header>
 
-      {/* Main Content */}
-      <div className="max-w-2xl mx-auto p-4 space-y-4">
-        <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-2xs space-y-6 text-sm text-slate-700 leading-relaxed">
-          <div className="p-3.5 rounded-xl bg-teal-50 border border-teal-200 flex items-center gap-3">
-            <RefreshCw className="w-5 h-5 text-teal-700 shrink-0" />
-            <div className="text-xs text-teal-950">
-              <span className="font-bold block">Smartrun Order Reversals & Stock Restocking</span>
-              Clear, transparent guidelines governing customer cancellations, returned packages, and restocking refunds.
-            </div>
-          </div>
-
-          <section className="space-y-2">
-            <h2 className="font-bold text-slate-900 text-base flex items-center gap-2">
-              <Clock className="w-4 h-4 text-slate-600" />
-              <span>1. Order Cancellation Windows</span>
+      {/* Main Content (Unboxed, responsive across phone, tablet, and desktop) */}
+      <main className="pt-safe">
+        <article className="max-w-3xl mx-auto px-5 sm:px-8 pt-[76px] sm:pt-[88px] pb-16 space-y-8 text-sm sm:text-[15px] text-slate-700 leading-relaxed">
+          {/* Intro */}
+          <header className="space-y-3 border-b border-slate-200 pb-6">
+            <h2 className="text-2xl sm:text-3xl font-bold text-[#111111] tracking-tight">
+              Refund Policy
             </h2>
-            <p className="text-xs text-slate-600">
-              Orders may be cancelled before physical picker handoff or courier dispatch without any processing penalty. Once an order enters the dispatched status, cancellation requires route recall verification.
+            <p className="text-slate-600">
+              This policy outlines the conditions, procedures, and timelines governing order
+              cancellations, product returns, inventory restocking, and payment refunds managed
+              through Smartrun fulfillment operations.
+            </p>
+          </header>
+
+          {/* Section 1 */}
+          <section className="space-y-2.5">
+            <h3 className="text-base sm:text-lg font-semibold text-[#111111] tracking-tight">
+              1. Order Cancellation Eligibility
+            </h3>
+            <p>
+              Orders may be cancelled prior to warehouse picking completion or rider dispatch
+              without any cancellation fee. Once an order has been marked as dispatched or out for
+              delivery, cancellation is subject to route recall confirmation by the fulfillment
+              team. If a shipment cannot be intercepted prior to delivery, the order must follow
+              the standard return inspection process upon refusal or return.
             </p>
           </section>
 
-          <section className="space-y-2">
-            <h2 className="font-bold text-slate-900 text-base flex items-center gap-2">
-              <FileCheck className="w-4 h-4 text-slate-600" />
-              <span>2. Warehouse Restocking & Quality Inspection</span>
-            </h2>
-            <p className="text-xs text-slate-600">
-              Returned products undergo barcode verification and condition auditing before restock allocation. Unopened, factory-sealed goods are returned to inventory within 24 hours of warehouse return.
+          {/* Section 2 */}
+          <section className="space-y-2.5">
+            <h3 className="text-base sm:text-lg font-semibold text-[#111111] tracking-tight">
+              2. Return Acceptance &amp; Quality Inspection
+            </h3>
+            <p>
+              All returned items must pass physical inspection and barcode or SKU verification at
+              the warehouse before a refund or inventory restock is approved. Products that are
+              unused, unopened, and returned in original factory packaging with intact labels are
+              eligible for full restocking, typically within 24 hours of check-in.
+            </p>
+            <p>
+              Items exhibiting physical damage, missing components, tampering, or improper
+              handling unrelated to transit may be rejected or eligible only for partial credit
+              following supervisor review.
             </p>
           </section>
 
-          <section className="space-y-2">
-            <h2 className="font-bold text-slate-900 text-base flex items-center gap-2">
-              <ShieldCheck className="w-4 h-4 text-slate-600" />
-              <span>3. Payment Reversals</span>
-            </h2>
-            <p className="text-xs text-slate-600">
-              Refunds are initiated through the original payment gateway or ledger account within 3–5 business days following confirmed package check-in at the fulfillment center.
+          {/* Section 3 */}
+          <section className="space-y-2.5">
+            <h3 className="text-base sm:text-lg font-semibold text-[#111111] tracking-tight">
+              3. Refund Processing &amp; Settlement Timelines
+            </h3>
+            <p>
+              Once a cancellation or return check-in is verified, refunds are initiated solely to
+              the original payment method or registered business ledger account. Standard
+              settlement takes <strong>3 to 5 business days</strong>, though final posting times
+              may vary depending on your bank, card issuer, or payment gateway.
+            </p>
+            <p>
+              For cash-on-delivery orders that have already been collected, approved refunds are
+              reconciled through verified bank transfer or account credit after confirmation.
             </p>
           </section>
-        </div>
-      </div>
+
+          {/* Section 4 */}
+          <section className="space-y-2.5">
+            <h3 className="text-base sm:text-lg font-semibold text-[#111111] tracking-tight">
+              4. Damaged, Missing, or Incorrect Shipments
+            </h3>
+            <p>
+              If an order arrives damaged, incomplete, or containing incorrect items, it must be
+              reported promptly with order reference details and supporting inspection records.
+              Verified fulfillment errors qualify for priority replacement or a full refund,
+              including any applicable delivery fees originally charged.
+            </p>
+          </section>
+
+          {/* Section 5 */}
+          <section className="space-y-2.5">
+            <h3 className="text-base sm:text-lg font-semibold text-[#111111] tracking-tight">
+              5. Exceptions &amp; Non-Refundable Charges
+            </h3>
+            <p>
+              Special-order, custom-cut, or clearance items explicitly marked as final sale are
+              not eligible for return or refund unless delivered damaged or defective. Service or
+              recall charges incurred after dispatch confirmation may be deducted where permitted
+              by applicable law.
+            </p>
+          </section>
+
+          {/* Section 6 */}
+          <section className="space-y-2.5 border-t border-slate-200 pt-6">
+            <h3 className="text-base sm:text-lg font-semibold text-[#111111] tracking-tight">
+              6. Questions &amp; Escalations
+            </h3>
+            <p className="text-slate-600">
+              For refund status inquiries, reconciliation discrepancies, or escalation of a
+              rejected return, please contact Smartrun operations support with your order ID so
+              our team can review the audit trail and assist promptly.
+            </p>
+          </section>
+        </article>
+      </main>
     </div>
   );
 };

@@ -12,6 +12,9 @@ body.is-android-app {
 }
 
 @layer utilities {
+  .font-baloo {
+    font-family: 'Baloo 2', ui-rounded, 'Hiragino Maru Gothic ProN', system-ui, sans-serif;
+  }
   .font-serif-display {
     font-family: 'Cormorant Garamond', Georgia, Cambria, 'Times New Roman', Times, serif;
   }
