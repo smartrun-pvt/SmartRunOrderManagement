@@ -225,6 +225,7 @@ export const OrdersListPage: React.FC<OrdersListPageProps> = ({ defaultTab }) =>
   }, [defaultTab, location.pathname, searchParams]);
 
   const [activeTab, setActiveTab] = useState<OrderTab>(resolveCurrentTab);
+  const [slideDirection, setSlideDirection] = useState<'left' | 'right' | null>(null);
   const [orders, setOrders] = useState<Order[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
@@ -253,38 +254,62 @@ export const OrdersListPage: React.FC<OrdersListPageProps> = ({ defaultTab }) =>
     setActiveTab(resolveCurrentTab());
   }, [resolveCurrentTab]);
 
-  const handleTabChange = (tab: OrderTab) => {
-    setActiveTab(tab);
-    if (tab === 'to-pack') {
-      navigate('/orders', { replace: true });
-    } else if (tab === 'on-the-way') {
-      navigate('/packing', { replace: true });
-    } else {
-      navigate('/orders?tab=completed', { replace: true });
+  // Match mobile browser / status bar tint to grey navbar while Orders page is active
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const meta = document.querySelector('meta[name="theme-color"]');
+    const previousColor = meta?.getAttribute('content') || '#0f172a';
+    if (meta) {
+      meta.setAttribute('content', '#e2e8f0');
     }
-    if (typeof window !== 'undefined') {
-      window.scrollTo({ top: 0, behavior: 'instant' });
-    }
-  };
+    return () => {
+      if (meta) {
+        meta.setAttribute('content', previousColor);
+      }
+    };
+  }, []);
+
+  const handleTabChange = useCallback(
+    (tab: OrderTab, direction?: 'left' | 'right') => {
+      const currentIdx = TAB_ORDER.indexOf(activeTab);
+      const nextIdx = TAB_ORDER.indexOf(tab);
+      if (direction) {
+        setSlideDirection(direction);
+      } else if (nextIdx !== currentIdx) {
+        setSlideDirection(nextIdx > currentIdx ? 'right' : 'left');
+      }
+      setActiveTab(tab);
+      if (tab === 'to-pack') {
+        navigate('/orders', { replace: true });
+      } else if (tab === 'on-the-way') {
+        navigate('/packing', { replace: true });
+      } else {
+        navigate('/orders?tab=completed', { replace: true });
+      }
+      if (typeof window !== 'undefined') {
+        window.scrollTo({ top: 0, behavior: 'instant' });
+      }
+    },
+    [activeTab, navigate]
+  );
 
   const handleSwipeLeft = useCallback(() => {
     const idx = TAB_ORDER.indexOf(activeTab);
-    if (idx < TAB_ORDER.length - 1) {
-      handleTabChange(TAB_ORDER[idx + 1]);
-    }
-  }, [activeTab]);
+    const nextIdx = (idx + 1) % TAB_ORDER.length;
+    handleTabChange(TAB_ORDER[nextIdx], 'right');
+  }, [activeTab, handleTabChange]);
 
   const handleSwipeRight = useCallback(() => {
     const idx = TAB_ORDER.indexOf(activeTab);
-    if (idx > 0) {
-      handleTabChange(TAB_ORDER[idx - 1]);
-    }
-  }, [activeTab]);
+    const prevIdx = (idx - 1 + TAB_ORDER.length) % TAB_ORDER.length;
+    handleTabChange(TAB_ORDER[prevIdx], 'left');
+  }, [activeTab, handleTabChange]);
 
   const swipeHandlers = useSwipeGesture({
     onSwipeLeft: handleSwipeLeft,
     onSwipeRight: handleSwipeRight,
-    minDistance: 50,
+    minDistance: 40,
+    maxPerpendicular: 90,
   });
 
   const loadOrders = useCallback(async (isSilent = false) => {
@@ -402,28 +427,46 @@ export const OrdersListPage: React.FC<OrdersListPageProps> = ({ defaultTab }) =>
     completed: completedOrders.length,
   };
 
+  const activeTabIndex = TAB_ORDER.indexOf(activeTab);
+  const sliderTranslateClass =
+    activeTabIndex === 0
+      ? 'translate-x-0'
+      : activeTabIndex === 1
+      ? 'translate-x-full'
+      : 'translate-x-[200%]';
+
   return (
-    <div {...swipeHandlers} id="view-orders" className="space-y-3.5 touch-pan-y min-h-[75vh] pb-4">
-      {/* Top Sticky Pill Filter Row (Merged from SmartRun Admin OrdersView) */}
-      <header className="sticky top-0 z-20 bg-slate-50/95 backdrop-blur-md pt-1 pb-2">
-        <div className="flex items-center justify-between gap-1.5 p-1 bg-slate-200/80 rounded-2xl">
+    <div
+      {...swipeHandlers}
+      id="view-orders"
+      className="space-y-3.5 touch-pan-y min-h-[75vh] pt-[66px] sm:pt-[64px] pb-4 overflow-x-clip no-scrollbar"
+    >
+      {/* Full-Bleed Grey Rectangle Navbar (matches History page navbar) */}
+      <header className="fixed top-0 inset-x-0 z-30 bg-slate-200 pt-safe border-b border-slate-300 shadow-2xs rounded-none">
+        <div className="relative grid grid-cols-3 w-full max-w-7xl mx-auto h-[68px] sm:h-[76px] bg-slate-200 rounded-none no-scrollbar">
+          {/* Seamless Sliding Burnt Orange Active Line (#d9541e) */}
+          <div
+            aria-hidden="true"
+            className={`absolute bottom-0 left-0 w-1/3 h-[3px] bg-[#d9541e] transition-transform duration-300 ease-out pointer-events-none ${sliderTranslateClass}`}
+          />
+
           <button
             type="button"
             id="filter-btn-to-pack"
             onClick={() => handleTabChange('to-pack')}
-            className={`flex-1 py-2.5 px-2 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1 min-h-[44px] cursor-pointer select-none ${
+            className={`relative z-10 w-full h-full min-h-[68px] sm:min-h-[76px] px-2 rounded-none bg-transparent text-xs sm:text-sm tracking-wide flex items-center justify-center gap-1.5 cursor-pointer select-none focus:outline-none ${
               activeTab === 'to-pack'
-                ? 'shadow-sm bg-white text-blue-600 border border-black/5'
-                : 'text-slate-600 hover:text-slate-900'
+                ? 'font-bold text-[#111111]'
+                : 'font-medium text-[#111111]/65'
             }`}
           >
-            <span>To Pack</span>
+            <span className="truncate">To Pack</span>
             <span
               id="count-to-pack"
-              className={`text-[11px] font-extrabold px-1.5 py-0.5 rounded-full ${
+              className={`text-xs sm:text-sm leading-none ${
                 activeTab === 'to-pack'
-                  ? 'bg-blue-600 text-white'
-                  : 'bg-slate-300 text-slate-700'
+                  ? 'font-bold text-[#111111]'
+                  : 'font-medium text-[#111111]/60'
               }`}
             >
               {counts.toPack}
@@ -434,19 +477,19 @@ export const OrdersListPage: React.FC<OrdersListPageProps> = ({ defaultTab }) =>
             type="button"
             id="filter-btn-on-the-way"
             onClick={() => handleTabChange('on-the-way')}
-            className={`flex-1 py-2.5 px-2 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1 min-h-[44px] cursor-pointer select-none ${
+            className={`relative z-10 w-full h-full min-h-[68px] sm:min-h-[76px] px-2 rounded-none bg-transparent text-xs sm:text-sm tracking-wide flex items-center justify-center gap-1.5 cursor-pointer select-none focus:outline-none ${
               activeTab === 'on-the-way'
-                ? 'shadow-sm bg-white text-blue-600 border border-black/5'
-                : 'text-slate-600 hover:text-slate-900'
+                ? 'font-bold text-[#111111]'
+                : 'font-medium text-[#111111]/65'
             }`}
           >
-            <span>On The Way</span>
+            <span className="truncate">On The Way</span>
             <span
               id="count-on-the-way"
-              className={`text-[11px] font-extrabold px-1.5 py-0.5 rounded-full ${
+              className={`text-xs sm:text-sm leading-none ${
                 activeTab === 'on-the-way'
-                  ? 'bg-blue-600 text-white'
-                  : 'bg-slate-300 text-slate-700'
+                  ? 'font-bold text-[#111111]'
+                  : 'font-medium text-[#111111]/60'
               }`}
             >
               {counts.onTheWay}
@@ -457,19 +500,19 @@ export const OrdersListPage: React.FC<OrdersListPageProps> = ({ defaultTab }) =>
             type="button"
             id="filter-btn-completed"
             onClick={() => handleTabChange('completed')}
-            className={`flex-1 py-2.5 px-2 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1 min-h-[44px] cursor-pointer select-none ${
+            className={`relative z-10 w-full h-full min-h-[68px] sm:min-h-[76px] px-2 rounded-none bg-transparent text-xs sm:text-sm tracking-wide flex items-center justify-center gap-1.5 cursor-pointer select-none focus:outline-none ${
               activeTab === 'completed'
-                ? 'shadow-sm bg-white text-blue-600 border border-black/5'
-                : 'text-slate-600 hover:text-slate-900'
+                ? 'font-bold text-[#111111]'
+                : 'font-medium text-[#111111]/65'
             }`}
           >
-            <span>Done</span>
+            <span className="truncate">Done</span>
             <span
               id="count-completed"
-              className={`text-[11px] font-extrabold px-1.5 py-0.5 rounded-full ${
+              className={`text-xs sm:text-sm leading-none ${
                 activeTab === 'completed'
-                  ? 'bg-blue-600 text-white'
-                  : 'bg-slate-300 text-slate-700'
+                  ? 'font-bold text-[#111111]'
+                  : 'font-medium text-[#111111]/60'
               }`}
             >
               {counts.completed}
@@ -544,7 +587,16 @@ export const OrdersListPage: React.FC<OrdersListPageProps> = ({ defaultTab }) =>
           <p className="text-sm font-bold text-slate-700">Loading live orders...</p>
         </div>
       ) : (
-        <div className="space-y-4">
+        <div
+          key={activeTab}
+          className={`space-y-4 ${
+            slideDirection === 'right'
+              ? 'orders-slide-from-right'
+              : slideDirection === 'left'
+              ? 'orders-slide-from-left'
+              : ''
+          }`}
+        >
           {/* ================= SUB-LIST: TO PACK ================= */}
           {activeTab === 'to-pack' && (
             <div id="sublist-to-pack" className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
