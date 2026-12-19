@@ -84,6 +84,10 @@ export const LoginPage: React.FC = () => {
     baseViewportRef.current = { width: vv.width, height: vv.height };
 
     const handleResize = () => {
+      // Ignore pinch-zoom resizes so zooming does not falsely lift the sheet
+      if (typeof vv.scale === 'number' && vv.scale > 1.05) {
+        return;
+      }
       const current = baseViewportRef.current;
       // Reset baseline on orientation change or meaningful width change
       if (!current || Math.abs(vv.width - current.width) > 80 || vv.height > current.height) {
@@ -98,6 +102,22 @@ export const LoginPage: React.FC = () => {
     vv.addEventListener('resize', handleResize);
     return () => {
       vv.removeEventListener('resize', handleResize);
+    };
+  }, []);
+
+  // Reset OAuth loading state if browser restores the login page from bfcache (e.g. Back button)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) {
+        setGoogleLoading(false);
+        setSubmitting(false);
+        setResetLoading(false);
+      }
+    };
+    window.addEventListener('pageshow', handlePageShow);
+    return () => {
+      window.removeEventListener('pageshow', handlePageShow);
     };
   }, []);
 
@@ -118,6 +138,13 @@ export const LoginPage: React.FC = () => {
       mainSheetRef.current.scrollTo({ top: 0, behavior: 'smooth' });
     }
   }, [shouldLiftSheet]);
+
+  // Ensure inline error/info alerts scroll into view when triggered from lower controls (e.g. Google button)
+  useEffect(() => {
+    if ((errorMessage || infoMessage) && mainSheetRef.current) {
+      mainSheetRef.current.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }, [errorMessage, infoMessage]);
 
   const handleInputFocus = useCallback(() => {
     if (blurTimerRef.current !== null && typeof window !== 'undefined') {
@@ -291,14 +318,14 @@ export const LoginPage: React.FC = () => {
 
       {/* Fixed Top Brand Hero (Phone: 50% at rest, gently compacts when keyboard opens) / Left Brand Panel (Desktop) */}
       <header
-        className={`relative z-10 shrink-0 lg:w-[46%] lg:h-full bg-[#FFD100] lg:bg-transparent pt-safe flex items-center justify-center px-5 lg:py-8 lg:pl-10 lg:pr-6 transition-[height,padding] duration-250 ease-out ${
+        className={`relative z-10 shrink-0 lg:w-[46%] lg:h-full bg-[#FFD100] lg:bg-transparent pt-safe flex items-center justify-center px-5 lg:py-8 lg:pl-10 lg:pr-6 transition-[height,padding] duration-250 ease-out [@media(max-height:540px)]:h-[112px] [@media(max-height:540px)]:min-h-[96px] [@media(max-height:540px)]:py-2.5 lg:[@media(max-height:540px)]:h-full lg:[@media(max-height:540px)]:min-h-0 lg:[@media(max-height:540px)]:py-4 ${
           shouldLiftSheet
             ? 'h-[30dvh] min-h-[170px] max-h-[240px] py-4 lg:min-h-0 lg:max-h-none'
             : 'h-1/2 py-6'
         }`}
       >
         <div
-          className={`flex items-center justify-center gap-3.5 sm:gap-4 max-w-full origin-center transition-transform duration-250 ease-out ${
+          className={`flex items-center justify-center gap-3.5 sm:gap-4 max-w-full origin-center transition-transform duration-250 ease-out [@media(max-height:540px)]:scale-[0.88] lg:[@media(max-height:540px)]:scale-100 ${
             shouldLiftSheet ? 'scale-[0.92] lg:scale-100' : 'scale-100'
           }`}
         >
