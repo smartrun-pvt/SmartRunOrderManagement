@@ -8,6 +8,7 @@ import {
   autoAssignNearestDeliveryPartner,
 } from '../services/deliveryService';
 import { PackingSlip } from '../components/PackingSlip';
+import { HistoryOrderDetailView } from '../components/HistoryOrderDetailView';
 import { formatCurrency, formatDateTime, formatShortId } from '../utils/formatters';
 import {
   ArrowLeft,
@@ -267,6 +268,28 @@ export const OrderDetailPage: React.FC = () => {
           <RefreshCw className="w-3.5 h-3.5" /> Retry
         </button>
       </div>
+    );
+  }
+
+  const normalizedStatus = (order.status || '').toLowerCase().trim();
+  if (normalizedStatus === 'delivered' || normalizedStatus === 'completed') {
+    return (
+      <HistoryOrderDetailView
+        order={order}
+        items={items}
+        delivery={delivery}
+        variant="delivered"
+      />
+    );
+  }
+  if (normalizedStatus === 'cancelled' || normalizedStatus === 'canceled') {
+    return (
+      <HistoryOrderDetailView
+        order={order}
+        items={items}
+        delivery={delivery}
+        variant="cancelled"
+      />
     );
   }
 

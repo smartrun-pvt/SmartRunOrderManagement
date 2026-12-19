@@ -1,9 +1,9 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { supabase } from '../lib/supabaseClient';
 import { Order } from '../types';
 import { fetchOrdersList } from '../services/orderService';
 import { formatCurrency } from '../utils/formatters';
-import { HistoryOrderList } from '../components/HistoryOrderList';
+import { HistoryOrderList, HistoryOrderListSkeleton } from '../components/HistoryOrderList';
 import { Sparkles, Search, RefreshCw } from 'lucide-react';
 
 export interface DeliveredOrdersPageProps {
@@ -24,18 +24,33 @@ export const DeliveredOrdersPage: React.FC<DeliveredOrdersPageProps> = ({
   const searchQuery = externalSearchQuery !== undefined ? externalSearchQuery : internalSearchQuery;
   const setSearchQuery = setInternalSearchQuery;
 
+  const seqRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const loadDeliveredOrders = useCallback(async (isSilent = false) => {
+    const reqId = ++seqRef.current;
     if (!isSilent) setLoading(true);
     else setRefreshing(true);
 
     try {
       const res = await fetchOrdersList({ status: 'delivered', pageSize: 150 });
+      if (!mountedRef.current || reqId !== seqRef.current) return;
       setOrders(res.orders);
     } catch (err) {
+      if (!mountedRef.current || reqId !== seqRef.current) return;
       console.error('Failed to load delivered orders:', err);
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (mountedRef.current && reqId === seqRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, []);
 
@@ -51,8 +66,28 @@ export const DeliveredOrdersPage: React.FC<DeliveredOrdersPageProps> = ({
       )
       .subscribe();
 
+    const handleVisibilityOrOnline = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        loadDeliveredOrders(true);
+      }
+    };
+    const handleOnline = () => loadDeliveredOrders(true);
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityOrOnline);
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', handleOnline);
+    }
+
     return () => {
       supabase.removeChannel(channel);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityOrOnline);
+      }
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('online', handleOnline);
+      }
     };
   }, [loadDeliveredOrders]);
 
@@ -120,14 +155,21 @@ export const DeliveredOrdersPage: React.FC<DeliveredOrdersPageProps> = ({
         </div>
       )}
 
-      {/* Content */}
-      {loading ? (
-        <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center">
-          <RefreshCw className="w-7 h-7 text-slate-500 animate-spin mx-auto mb-3" />
-          <p className="text-sm font-medium text-slate-600">Loading delivered orders...</p>
+      {/* Content (items only — navbar and search bar never reload) */}
+      {refreshing && !loading && (
+        <div
+          className="h-0.5 w-full bg-slate-200 overflow-hidden"
+          role="progressbar"
+          aria-label="Refreshing delivered orders"
+        >
+          <div className="h-full w-1/3 bg-[#d9541e] animate-pulse" />
         </div>
+      )}
+
+      {loading ? (
+        <HistoryOrderListSkeleton groups={2} rowsPerGroup={3} />
       ) : filteredOrders.length === 0 ? (
-        <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center space-y-2.5">
+        <div className="bg-white rounded-none border border-slate-200 p-12 text-center space-y-2.5">
           <div className="w-11 h-11 rounded-full bg-slate-100 border border-slate-200 flex items-center justify-center mx-auto text-slate-500">
             <Sparkles className="w-5 h-5" />
           </div>

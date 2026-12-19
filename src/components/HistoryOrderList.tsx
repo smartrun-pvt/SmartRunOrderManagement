@@ -191,7 +191,7 @@ export const HistoryOrderList: React.FC<HistoryOrderListProps> = ({
                     {/* Right: Status + Short Order ID */}
                     <div className="text-right shrink-0 pl-2">
                       <p className="text-[15px] font-semibold text-[#111111] leading-snug">
-                        {statusLabel}
+                        {statusLabel === 'Delivered' ? 'Shipped' : statusLabel}
                       </p>
                       <p className="text-xs text-slate-500 font-mono-code mt-0.5 leading-snug">
                         #{formatShortId(order.id)}
@@ -202,7 +202,7 @@ export const HistoryOrderList: React.FC<HistoryOrderListProps> = ({
                   {/* Bottom Meta Row: Pcs + Customer Name */}
                   <div className="mt-2.5 flex items-center gap-5 text-xs text-slate-600">
                     <span className="inline-flex items-center gap-1.5 shrink-0">
-                      <ShoppingBag className="w-3.5 h-3.5 text-slate-500 fill-slate-500/80 shrink-0" />
+                      <ShoppingBag className="w-3.5 h-3.5 text-slate-700 stroke-[2] fill-none shrink-0" />
                       <span>{totalPcs} Pcs</span>
                     </span>
                     <span className="inline-flex items-center gap-1.5 min-w-0">
@@ -219,3 +219,60 @@ export const HistoryOrderList: React.FC<HistoryOrderListProps> = ({
     </div>
   );
 };
+
+export const HistoryOrderListSkeleton: React.FC<{ groups?: number; rowsPerGroup?: number }> = ({
+  groups = 2,
+  rowsPerGroup = 3,
+}) => {
+  return (
+    <div
+      className="space-y-4"
+      role="status"
+      aria-live="polite"
+      aria-label="Loading orders"
+    >
+      {Array.from({ length: groups }).map((_, groupIdx) => (
+        <section
+          key={groupIdx}
+          className="bg-white rounded-none border border-slate-200/80 shadow-[0_1px_4px_rgba(15,23,42,0.04)] px-4 sm:px-5 pt-4 pb-1 animate-pulse"
+        >
+          {/* Date Group Header Skeleton */}
+          <div className="flex items-center justify-between pb-2.5">
+            <div className="h-5 w-24 rounded-xs bg-slate-200" />
+          </div>
+
+          {/* Order Row Skeletons */}
+          <div className="divide-y divide-slate-200/80">
+            {Array.from({ length: rowsPerGroup }).map((__, rowIdx) => (
+              <div key={rowIdx} className="py-3.5">
+                <div className="flex items-start gap-3">
+                  {/* Thumbnail Skeleton */}
+                  <div className="w-12 h-12 rounded-xl bg-slate-200/90 shrink-0" />
+
+                  {/* Middle: Product Name + Time */}
+                  <div className="min-w-0 flex-1 space-y-2 pt-0.5">
+                    <div className="h-4 w-3/4 max-w-[190px] rounded-xs bg-slate-200" />
+                    <div className="h-3 w-16 rounded-xs bg-slate-100" />
+                  </div>
+
+                  {/* Right: Status + Short Order ID */}
+                  <div className="shrink-0 pl-2 flex flex-col items-end space-y-2 pt-0.5">
+                    <div className="h-4 w-16 rounded-xs bg-slate-200" />
+                    <div className="h-3 w-14 rounded-xs bg-slate-100" />
+                  </div>
+                </div>
+
+                {/* Bottom Meta Row: Pcs + Customer Name */}
+                <div className="mt-3 flex items-center gap-5">
+                  <div className="h-3 w-14 rounded-xs bg-slate-100" />
+                  <div className="h-3 w-28 rounded-xs bg-slate-100" />
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      ))}
+    </div>
+  );
+};
+

@@ -31,6 +31,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   // Stale check & unmount protection
   const seqRef = useRef<number>(0);
   const isMountedRef = useRef<boolean>(true);
+  const verifiedUserIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -43,47 +44,62 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
    * Performs an admin membership check via public.admin_users table.
    * Enforces race-condition protection so older async responses never overwrite newer state.
    */
-  const performAdminCheck = useCallback(async (userId: string): Promise<AdminCheck> => {
-    const currentSeq = ++seqRef.current;
-    setLoading(true);
+  const performAdminCheck = useCallback(
+    async (userId: string, options?: { silent?: boolean }): Promise<AdminCheck> => {
+      const currentSeq = ++seqRef.current;
+      const isSilent = Boolean(options?.silent && verifiedUserIdRef.current === userId);
 
-    const result = await checkAdminMembership(userId);
+      if (!isSilent) {
+        setLoading(true);
+      }
 
-    // Stale check / unmount protection: ignore if a newer check was triggered or component unmounted
-    if (!isMountedRef.current || seqRef.current !== currentSeq) {
+      const result = await checkAdminMembership(userId);
+
+      // Stale check / unmount protection: ignore if a newer check was triggered or component unmounted
+      if (!isMountedRef.current || seqRef.current !== currentSeq) {
+        return result;
+      }
+
+      setAdminCheck(result);
+
+      if (result.kind === 'admin') {
+        verifiedUserIdRef.current = userId;
+        setIsAdmin(true);
+        setVerificationError(null);
+        setLoading(false);
+      } else if (result.kind === 'not_admin') {
+        console.warn('[AuthContext] User is confirmed non-admin. Signing out.');
+        verifiedUserIdRef.current = null;
+        setIsAdmin(false);
+        setUser(null);
+        setEmail(null);
+        setVerificationError('This account does not have admin access.');
+        setLoading(false);
+        // Clean sign out on confirmed non-admin
+        await supabase.auth.signOut();
+      } else if (result.kind === 'error') {
+        if (isSilent) {
+          // Keep active verified session untouched on transient background refresh network errors
+          console.warn('[AuthContext] Background admin check error (keeping active view):', result.message);
+          return result;
+        }
+        // CRITICAL: Network/DB error must NOT sign out the user and must NOT assume not_admin.
+        console.warn('[AuthContext] Admin verification error (retaining session for retry):', result.message);
+        setIsAdmin(false);
+        setVerificationError(result.message);
+        setLoading(false);
+      }
+
       return result;
-    }
-
-    setAdminCheck(result);
-
-    if (result.kind === 'admin') {
-      setIsAdmin(true);
-      setVerificationError(null);
-      setLoading(false);
-    } else if (result.kind === 'not_admin') {
-      console.warn('[AuthContext] User is confirmed non-admin. Signing out.');
-      setIsAdmin(false);
-      setUser(null);
-      setEmail(null);
-      setVerificationError('This account does not have admin access.');
-      setLoading(false);
-      // Clean sign out on confirmed non-admin
-      await supabase.auth.signOut();
-    } else if (result.kind === 'error') {
-      // CRITICAL: Network/DB error must NOT sign out the user and must NOT assume not_admin.
-      console.warn('[AuthContext] Admin verification error (retaining session for retry):', result.message);
-      setIsAdmin(false);
-      setVerificationError(result.message);
-      setLoading(false);
-    }
-
-    return result;
-  }, []);
+    },
+    []
+  );
 
   const handleSession = useCallback(
-    async (session: any) => {
+    async (session: any, options?: { silent?: boolean }) => {
       if (!session?.user) {
         seqRef.current++;
+        verifiedUserIdRef.current = null;
         setUser(null);
         setEmail(null);
         setIsAdmin(false);
@@ -97,7 +113,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setEmail(session.user.email ?? null);
 
       // Verify admin membership through public.admin_users RLS
-      await performAdminCheck(session.user.id);
+      await performAdminCheck(session.user.id, options);
     },
     [performAdminCheck]
   );
@@ -106,18 +122,25 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     // 1. Initial session check on mount via getSession()
     supabase.auth.getSession().then(({ data: { session } }) => {
       if (isMountedRef.current) {
-        handleSession(session);
+        const isSameVerifiedUser =
+          Boolean(session?.user?.id) && verifiedUserIdRef.current === session.user.id;
+        handleSession(session, { silent: isSameVerifiedUser });
       }
     });
 
-    // 2. Listen to auth state changes: trigger helper on SIGNED_IN and TOKEN_REFRESHED events
+    // 2. Listen to auth state changes without unmounting active pages on background refreshes
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((event, session) => {
       if (!isMountedRef.current) return;
 
-      if (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED') {
-        handleSession(session);
+      if (event === 'TOKEN_REFRESHED') {
+        // Silently refresh user object and background-verify without flashing spinner or resetting page
+        handleSession(session, { silent: true });
+      } else if (event === 'SIGNED_IN') {
+        const isSameVerifiedUser =
+          Boolean(session?.user?.id) && verifiedUserIdRef.current === session.user.id;
+        handleSession(session, { silent: isSameVerifiedUser });
       } else if (event === 'SIGNED_OUT') {
         handleSession(null);
       } else if (session?.user) {
@@ -265,6 +288,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const logout = async () => {
     seqRef.current++;
+    verifiedUserIdRef.current = null;
     try {
       await supabase.auth.signOut();
     } catch (err) {

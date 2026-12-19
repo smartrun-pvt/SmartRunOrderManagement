@@ -3,7 +3,7 @@ import { useLocation, Link } from 'react-router-dom';
 import {
   Clock,
   History,
-  Settings,
+  User,
 } from 'lucide-react';
 import { useNotifications } from '../context/NotificationContext';
 
@@ -44,7 +44,7 @@ export const BottomNavBar: React.FC = () => {
       id: 'tab-profile',
       label: 'Setting',
       path: '/profile',
-      icon: Settings,
+      icon: User,
       active: location.pathname === '/profile' || location.pathname === '/settings',
     },
   ];

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'giriraj-admin-v2';
+const CACHE_NAME = 'giriraj-admin-v3';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
@@ -75,11 +75,32 @@ self.addEventListener('notificationclick', (event) => {
 });
 
 self.addEventListener('fetch', (event) => {
-  // Pass through network requests, standard service worker presence
   if (event.request.method !== 'GET') return;
+
+  let url;
+  try {
+    url = new URL(event.request.url);
+  } catch {
+    return;
+  }
+
+  // Never intercept non-http(s), cross-origin, Supabase, API, or Vite dev/source requests
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
+  if (url.origin !== self.location.origin) return;
+  if (url.hostname.includes('supabase.co')) return;
+  if (
+    url.pathname.startsWith('/api/') ||
+    url.pathname.startsWith('/@') ||
+    url.pathname.startsWith('/node_modules/') ||
+    url.pathname.startsWith('/src/')
+  ) {
+    return;
+  }
+
   event.respondWith(
-    fetch(event.request).catch(() => {
-      return caches.match(event.request);
+    fetch(event.request).catch(async () => {
+      const cached = await caches.match(event.request);
+      return cached || Response.error();
     })
   );
 });

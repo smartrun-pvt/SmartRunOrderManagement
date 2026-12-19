@@ -152,11 +152,7 @@ export const OrderHistoryPage: React.FC<OrderHistoryPageProps> = ({ defaultTab }
             <input
               id={activeTab === 'delivered' ? 'input-search-delivered' : 'input-search-cancelled'}
               type="text"
-              placeholder={
-                activeTab === 'delivered'
-                  ? 'Search delivered by customer, phone, ID...'
-                  : 'Search cancelled by customer, phone, ID, reason...'
-              }
+              placeholder="Search Order.."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="w-full pl-9 pr-8 py-2 text-xs sm:text-sm bg-white border border-slate-300 text-slate-900 placeholder:text-slate-500 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-slate-400/30 focus:border-slate-500 transition"

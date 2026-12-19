@@ -26,7 +26,11 @@ export const LoginPage: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
 
-  const from = (location.state as any)?.from?.pathname || '/';
+  const rawFromState = (location.state as { from?: { pathname?: string; search?: string } } | null)
+    ?.from;
+  const candidateFrom = `${rawFromState?.pathname || ''}${rawFromState?.search || ''}`;
+  const from =
+    candidateFrom.startsWith('/') && !candidateFrom.startsWith('//') ? candidateFrom : '/';
 
   // Navigate if already verified admin
   useEffect(() => {
