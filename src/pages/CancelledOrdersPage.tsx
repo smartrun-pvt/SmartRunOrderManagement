@@ -5,20 +5,27 @@ import { fetchOrdersList } from '../services/orderService';
 import { HistoryOrderList, HistoryOrderListSkeleton } from '../components/HistoryOrderList';
 import { OfflineBanner } from '../components/OfflineBanner';
 import { useToast } from '../context/ToastContext';
-import { formatErrorMessage } from '../utils/orderHelpers';
+import {
+  formatErrorMessage,
+  matchesOrderFilter,
+  type OrderFilterOption,
+} from '../utils/orderHelpers';
 import { XCircle, Search, AlertCircle } from 'lucide-react';
 
 export interface CancelledOrdersPageProps {
   searchQuery?: string;
+  filterOption?: OrderFilterOption;
   hideToolbar?: boolean;
   onCountChange?: (count: number) => void;
 }
 
 export const CancelledOrdersPage: React.FC<CancelledOrdersPageProps> = ({
   searchQuery: externalSearchQuery,
+  filterOption: externalFilterOption,
   hideToolbar = false,
   onCountChange,
 }) => {
+  const filterOption: OrderFilterOption = externalFilterOption ?? 'all';
   const { showToast } = useToast();
   const [orders, setOrders] = useState<Order[]>([]);
   const [loading, setLoading] = useState(true);
@@ -100,16 +107,21 @@ export const CancelledOrdersPage: React.FC<CancelledOrdersPageProps> = ({
   }, [loadCancelledOrders]);
 
   const filteredOrders = orders.filter((o) => {
+    if (!matchesOrderFilter(o, filterOption, o.cancelled_at || o.updated_at || o.placed_at)) {
+      return false;
+    }
     if (!searchQuery.trim()) return true;
     const term = searchQuery.toLowerCase();
-    const reason = (o.cancellation_reason || (o as any).cancel_reason || o.notes || '').toLowerCase();
+    const qNoHash = term.replace(/^#+/, '').trim();
+    const reason = (o.cancellation_reason || (o as any).cancel_reason || (o as any).notes || '').toLowerCase();
     const itemMatch = Array.isArray(o.order_items)
       ? o.order_items.some((item) => item.product_name?.toLowerCase().includes(term))
       : false;
     return (
       o.recipient_name?.toLowerCase().includes(term) ||
       o.recipient_phone?.includes(term) ||
-      o.id.toLowerCase().includes(term) ||
+      (qNoHash ? o.id.toLowerCase().includes(qNoHash) : false) ||
+      (qNoHash && o.short_id ? o.short_id.toLowerCase().includes(qNoHash) : false) ||
       reason.includes(term) ||
       o.city?.toLowerCase().includes(term) ||
       itemMatch
@@ -146,7 +158,7 @@ export const CancelledOrdersPage: React.FC<CancelledOrdersPageProps> = ({
             <input
               id="input-search-cancelled"
               type="text"
-              placeholder="Search cancelled archive by customer, phone, ID, reason..."
+              placeholder="Search order id.."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="w-full pl-9 pr-3 py-2 text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-rose-500/20 focus:border-rose-500 focus:bg-white transition"
@@ -175,8 +187,8 @@ export const CancelledOrdersPage: React.FC<CancelledOrdersPageProps> = ({
           </div>
           <h3 className="text-base font-semibold text-[#111111]">No Cancelled Orders</h3>
           <p className="text-xs sm:text-sm text-slate-500 max-w-md mx-auto">
-            {searchQuery
-              ? 'No cancelled orders match your search criteria.'
+            {searchQuery || filterOption !== 'all'
+              ? 'No cancelled orders match your search or filter.'
               : 'Cancelled orders will appear here grouped by day.'}
           </p>
         </div>

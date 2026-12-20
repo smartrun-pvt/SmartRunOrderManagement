@@ -6,20 +6,27 @@ import { formatCurrency } from '../utils/formatters';
 import { HistoryOrderList, HistoryOrderListSkeleton } from '../components/HistoryOrderList';
 import { OfflineBanner } from '../components/OfflineBanner';
 import { useToast } from '../context/ToastContext';
-import { formatErrorMessage } from '../utils/orderHelpers';
+import {
+  formatErrorMessage,
+  matchesOrderFilter,
+  type OrderFilterOption,
+} from '../utils/orderHelpers';
 import { Sparkles, Search, RefreshCw, AlertCircle } from 'lucide-react';
 
 export interface DeliveredOrdersPageProps {
   searchQuery?: string;
+  filterOption?: OrderFilterOption;
   hideToolbar?: boolean;
   onSummaryChange?: (summary: { count: number; revenue: number }) => void;
 }
 
 export const DeliveredOrdersPage: React.FC<DeliveredOrdersPageProps> = ({
   searchQuery: externalSearchQuery,
+  filterOption: externalFilterOption,
   hideToolbar = false,
   onSummaryChange,
 }) => {
+  const filterOption: OrderFilterOption = externalFilterOption ?? 'all';
   const { showToast } = useToast();
   const [orders, setOrders] = useState<Order[]>([]);
   const [loading, setLoading] = useState(true);
@@ -102,8 +109,12 @@ export const DeliveredOrdersPage: React.FC<DeliveredOrdersPageProps> = ({
   }, [loadDeliveredOrders]);
 
   const filteredOrders = orders.filter((o) => {
+    if (!matchesOrderFilter(o, filterOption, o.delivered_at || o.updated_at || o.placed_at)) {
+      return false;
+    }
     if (!searchQuery.trim()) return true;
     const term = searchQuery.toLowerCase();
+    const qNoHash = term.replace(/^#+/, '').trim();
     const partnerName = o.delivery?.delivery_partner?.name?.toLowerCase() || '';
     const itemMatch = Array.isArray(o.order_items)
       ? o.order_items.some((item) => item.product_name?.toLowerCase().includes(term))
@@ -111,7 +122,8 @@ export const DeliveredOrdersPage: React.FC<DeliveredOrdersPageProps> = ({
     return (
       o.recipient_name?.toLowerCase().includes(term) ||
       o.recipient_phone?.includes(term) ||
-      o.id.toLowerCase().includes(term) ||
+      (qNoHash ? o.id.toLowerCase().includes(qNoHash) : false) ||
+      (qNoHash && o.short_id ? o.short_id.toLowerCase().includes(qNoHash) : false) ||
       o.city?.toLowerCase().includes(term) ||
       o.pincode?.includes(term) ||
       partnerName.includes(term) ||
@@ -151,7 +163,7 @@ export const DeliveredOrdersPage: React.FC<DeliveredOrdersPageProps> = ({
             <input
               id="input-search-delivered"
               type="text"
-              placeholder="Search delivered archive by customer, phone, ID..."
+              placeholder="Search order id.."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="w-full pl-9 pr-3 py-2 text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 focus:bg-white transition"
@@ -199,8 +211,8 @@ export const DeliveredOrdersPage: React.FC<DeliveredOrdersPageProps> = ({
           </div>
           <h3 className="text-base font-semibold text-[#111111]">No Delivered Orders Yet</h3>
           <p className="text-xs sm:text-sm text-slate-500 max-w-md mx-auto">
-            {searchQuery
-              ? 'No delivered orders match your search query.'
+            {searchQuery || filterOption !== 'all'
+              ? 'No delivered orders match your search or filter.'
               : 'Completed orders will appear here grouped by day.'}
           </p>
         </div>

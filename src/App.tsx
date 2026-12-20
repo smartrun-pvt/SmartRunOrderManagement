@@ -16,6 +16,7 @@ import { DeliveryPartnersPage } from './pages/DeliveryPartnersPage';
 import { ProductsStockPage } from './pages/ProductsStockPage';
 import { ProfilePage } from './pages/ProfilePage';
 import { SettingsPage } from './pages/SettingsPage';
+import { NotificationsPage } from './pages/NotificationsPage';
 import { PrivacyPolicyPage } from './pages/PrivacyPolicyPage';
 import { TermsOfServicePage } from './pages/TermsOfServicePage';
 import { DeleteAccountPolicyPage } from './pages/DeleteAccountPolicyPage';
@@ -247,6 +248,16 @@ export default function App() {
               element={
                 <ProtectedRoute>
                   <SettingsPage />
+                </ProtectedRoute>
+              }
+            />
+
+            {/* 14b. Notifications Settings */}
+            <Route
+              path="/notifications"
+              element={
+                <ProtectedRoute>
+                  <NotificationsPage />
                 </ProtectedRoute>
               }
             />

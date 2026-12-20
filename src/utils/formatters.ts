@@ -330,3 +330,113 @@ export function formatTimeElapsed(fromIso: string | null | undefined): string {
   }
 }
 
+/**
+ * State/UT short codes (update here if a state is officially renamed in the future).
+ * Unlisted single-word names fall back cleanly to the incoming name so renames still display accurately.
+ */
+const STATE_SHORT_CODES: Record<string, string> = {
+  'west bengal': 'WB',
+  'andhra pradesh': 'AP',
+  'arunachal pradesh': 'AR',
+  assam: 'AS',
+  bihar: 'BR',
+  chhattisgarh: 'CG',
+  delhi: 'DL',
+  goa: 'GA',
+  gujarat: 'GJ',
+  haryana: 'HR',
+  'himachal pradesh': 'HP',
+  jharkhand: 'JH',
+  karnataka: 'KA',
+  kerala: 'KL',
+  'madhya pradesh': 'MP',
+  maharashtra: 'MH',
+  manipur: 'MN',
+  meghalaya: 'ML',
+  mizoram: 'MZ',
+  nagaland: 'NL',
+  odisha: 'OD',
+  orissa: 'OD',
+  punjab: 'PB',
+  rajasthan: 'RJ',
+  sikkim: 'SK',
+  'tamil nadu': 'TN',
+  telangana: 'TS',
+  tripura: 'TR',
+  'uttar pradesh': 'UP',
+  uttarakhand: 'UK',
+  'jammu and kashmir': 'JK',
+  ladakh: 'LA',
+  chandigarh: 'CH',
+  puducherry: 'PY',
+};
+
+export function formatStateShortCode(state?: string | null): string {
+  const cleaned = (state || '').trim();
+  if (!cleaned) return '';
+  const mapped = STATE_SHORT_CODES[cleaned.toLowerCase()];
+  if (mapped) return mapped;
+  if (/^[a-z]{2,3}$/i.test(cleaned)) return cleaned.toUpperCase();
+  const words = cleaned.split(/\s+/).filter(Boolean);
+  if (words.length >= 2) {
+    return words
+      .map((w) => w[0]?.toUpperCase() || '')
+      .join('')
+      .slice(0, 3);
+  }
+  return cleaned;
+}
+
+function pickCleanAreaSegment(
+  raw: string | null | undefined,
+  stateName: string,
+  stateShort: string
+): string {
+  if (!raw) return '';
+  const stateLower = stateName.toLowerCase();
+  const shortLower = stateShort.toLowerCase();
+  const parts = raw
+    .split(',')
+    .map((p) => p.replace(/\b\d{6}\b/g, '').trim())
+    .filter(Boolean)
+    .filter((p) => {
+      const lower = p.toLowerCase();
+      if (lower === 'india' || lower === stateLower || lower === shortLower) return false;
+      if (/^\d+[a-z]?$/i.test(p)) return false; // pure house/plot number
+      if (/^(flat|house|plot|floor|room|shop|block)\s*[-#]?\s*\d+[a-z]?$/i.test(lower)) return false;
+      return true;
+    });
+
+  if (parts.length === 0) return '';
+  // Prefer the last meaningful locality/area segment (e.g. "Flat 4B, Action Area 1, Newtown" -> "Newtown")
+  return parts[parts.length - 1];
+}
+
+export function formatShortDropLocation(order: {
+  address_line1?: string | null;
+  address_line2?: string | null;
+  landmark?: string | null;
+  city?: string | null;
+  state?: string | null;
+  pincode?: string | null;
+}): string {
+  const rawState = (order.state || '').trim();
+  const stateShort = formatStateShortCode(rawState);
+
+  const areaFromLine2 = pickCleanAreaSegment(order.address_line2, rawState, stateShort);
+  const areaFromLine1 = pickCleanAreaSegment(order.address_line1, rawState, stateShort);
+  const city = (order.city || '').trim();
+  const rawLandmark = (order.landmark || '').replace(/^near\s+/i, '').trim();
+  const areaFromLandmark = pickCleanAreaSegment(rawLandmark, rawState, stateShort);
+
+  // Use town/area name first (e.g. "Newtown", "CC1"), then fall back to city/pincode
+  const area = areaFromLine2 || areaFromLine1 || areaFromLandmark || city || (order.pincode || '').trim();
+
+  if (area && stateShort) {
+    if (area.toLowerCase().endsWith(`, ${stateShort.toLowerCase()}`)) return area;
+    return `${area}, ${stateShort}`;
+  }
+  return area || stateShort || 'Drop Location';
+}
+
+

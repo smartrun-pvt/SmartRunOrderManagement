@@ -1,4 +1,4 @@
-import type { AdminRole } from '../types';
+import type { AdminRole, Order } from '../types';
 
 export type OrderSearchQuery =
   | { kind: 'empty' }
@@ -139,4 +139,273 @@ export function formatMinutesOrDash(minutes: number | null | undefined): string 
     return '-';
   }
   return `${minutes}m`;
+}
+
+export type OrderQueueTab = 'to-pack' | 'on-the-way' | 'completed' | 'cancelled';
+
+const CANCELLED_ORDER_STATUSES = new Set([
+  'cancelled',
+  'canceled',
+  'rejected',
+  'failed',
+]);
+
+const COMPLETED_ORDER_STATUSES = new Set(['delivered', 'completed']);
+
+const PRE_PICKUP_ORDER_STATUSES = new Set([
+  'pending',
+  'confirmed',
+  'placed',
+  'packing',
+  'in_packing',
+]);
+
+const IN_TRANSIT_DELIVERY_STATUSES = new Set([
+  'in_transit',
+  'picked_up',
+  'out_for_delivery',
+  'near_destination',
+]);
+
+const SHIPPED_ORDER_STATUSES = new Set([
+  'shipped',
+  'dispatched',
+  'out_for_delivery',
+  'on-the-way',
+]);
+
+/**
+ * Strictly determines whether an order belongs on the "On The Way" tab.
+ *
+ * Contract — DO NOT merge packing, packed, ready, unassigned, or pre-pickup orders here.
+ * Returns true ONLY when ALL of the following hold:
+ * 1. Neither the order nor the delivery is cancelled, failed, or delivered.
+ * 2. The order is past pre-pickup stages (not pending/confirmed/placed/packing/in_packing).
+ * 3. A rider is assigned (`delivery.delivery_partner_id` or `delivery.delivery_partner.id`).
+ * 4. The rider has picked up the order and is actively shipping it to the customer:
+ *    - `delivery.status` is `in_transit` (or raw `picked_up` / `out_for_delivery` / `near_destination`), OR
+ *    - `delivery.picked_up_at` is set and `order.status` is `shipped` / `dispatched` / `out_for_delivery` / `on-the-way`.
+ */
+export function isOrderOnTheWay(
+  order: Pick<Order, 'status' | 'delivery'> | { status?: string | null; delivery?: Order['delivery'] }
+): boolean {
+  const orderStatus = (order.status || '').toLowerCase().trim();
+  if (
+    CANCELLED_ORDER_STATUSES.has(orderStatus) ||
+    COMPLETED_ORDER_STATUSES.has(orderStatus) ||
+    PRE_PICKUP_ORDER_STATUSES.has(orderStatus)
+  ) {
+    return false;
+  }
+
+  const delivery = order.delivery;
+  if (!delivery) return false;
+
+  const deliveryStatus = (delivery.status || '').toLowerCase().trim();
+  if (
+    deliveryStatus === 'unassigned' ||
+    deliveryStatus === 'delivered' ||
+    deliveryStatus === 'failed'
+  ) {
+    return false;
+  }
+
+  const hasAssignedRider = Boolean(
+    (typeof delivery.delivery_partner_id === 'string' &&
+      delivery.delivery_partner_id.trim().length > 0) ||
+      (typeof delivery.delivery_partner?.id === 'string' &&
+        delivery.delivery_partner.id.trim().length > 0)
+  );
+  if (!hasAssignedRider) {
+    return false;
+  }
+
+  if (IN_TRANSIT_DELIVERY_STATUSES.has(deliveryStatus)) {
+    return true;
+  }
+
+  const hasPickedUpAt = Boolean(
+    typeof delivery.picked_up_at === 'string' && delivery.picked_up_at.trim().length > 0
+  );
+  return hasPickedUpAt && SHIPPED_ORDER_STATUSES.has(orderStatus);
+}
+
+/**
+ * Classifies an order into its strict queue/history tab so "On The Way" only shows
+ * orders that have an assigned rider who has picked up and is delivering to the customer.
+ */
+export function classifyOrderTab(
+  order: Pick<Order, 'status' | 'delivery'> | { status?: string | null; delivery?: Order['delivery'] }
+): OrderQueueTab {
+  const orderStatus = (order.status || '').toLowerCase().trim();
+  const deliveryStatus = (order.delivery?.status || '').toLowerCase().trim();
+
+  if (CANCELLED_ORDER_STATUSES.has(orderStatus) || deliveryStatus === 'failed') {
+    return 'cancelled';
+  }
+  if (COMPLETED_ORDER_STATUSES.has(orderStatus) || deliveryStatus === 'delivered') {
+    return 'completed';
+  }
+  if (isOrderOnTheWay(order)) {
+    return 'on-the-way';
+  }
+  return 'to-pack';
+}
+
+/**
+ * Matches an order against a free-text search query across order ID / short ID,
+ * customer name/phone, address/city/state/pincode, item names/SKUs, and assigned rider.
+ */
+export function matchesOrderSearchQuery(
+  order: Partial<Order> & { items?: any[]; customer_name?: string | null },
+  rawQuery: string | null | undefined
+): boolean {
+  const q = (rawQuery || '').trim().toLowerCase();
+  if (!q) return true;
+
+  const qNoHash = q.replace(/^#+/, '').trim();
+  const id = (order.id || '').toLowerCase();
+  const shortId = (order.short_id || order.id?.slice(0, 8) || '').toLowerCase();
+
+  if (qNoHash && (id.includes(qNoHash) || shortId.includes(qNoHash))) {
+    return true;
+  }
+
+  const fields = [
+    order.recipient_name,
+    order.customer_name,
+    order.recipient_phone,
+    order.city,
+    order.state,
+    order.pincode,
+    order.address_line1,
+    order.address_line2,
+    order.delivery?.delivery_partner?.name,
+    order.delivery?.delivery_partner?.phone,
+    order.delivery?.delivery_partner?.current_hub,
+  ];
+
+  for (const value of fields) {
+    if (typeof value === 'string' && value.toLowerCase().includes(q)) {
+      return true;
+    }
+  }
+
+  const rawItems =
+    Array.isArray(order.order_items) && order.order_items.length > 0
+      ? order.order_items
+      : Array.isArray(order.items)
+      ? order.items
+      : [];
+
+  for (const item of rawItems) {
+    const name = item?.product_name || item?.name || '';
+    const sku = item?.sku || '';
+    const brand = item?.brand || '';
+    if (
+      String(name).toLowerCase().includes(q) ||
+      String(sku).toLowerCase().includes(q) ||
+      String(brand).toLowerCase().includes(q)
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+export type OrderFilterOption =
+  | 'all'
+  | 'paid'
+  | 'cod'
+  | 'pending_review'
+  | 'packing'
+  | 'packed'
+  | 'today'
+  | 'last7'
+  | 'refund_pending'
+  | 'refunded';
+
+/**
+ * Checks whether an order was paid online based on payment_status and payment_method.
+ */
+export function isPaidOnlineOrder(
+  order: Pick<Order, 'payment_status' | 'payment_method'> | { payment_status?: string | null; payment_method?: string | null }
+): boolean {
+  const pStatus = (order.payment_status || '').toLowerCase().trim();
+  const pMethod = (order.payment_method || '').toLowerCase().trim();
+  if (
+    pStatus === 'paid' ||
+    pStatus === 'paid online' ||
+    pStatus === 'completed' ||
+    pStatus === 'success'
+  ) {
+    return true;
+  }
+  return Boolean(
+    pMethod &&
+      !pMethod.includes('cod') &&
+      !pMethod.includes('cash') &&
+      pStatus !== 'pending' &&
+      pStatus !== 'unpaid' &&
+      pStatus !== 'failed'
+  );
+}
+
+/**
+ * Filters an order against the active navbar dropdown filter option.
+ */
+export function matchesOrderFilter(
+  order: Partial<Order>,
+  filter: OrderFilterOption,
+  referenceTimestamp?: string | null,
+  nowMs: number = Date.now()
+): boolean {
+  if (filter === 'all') return true;
+
+  const status = (order.status || '').toLowerCase().trim();
+  const refundStatus = (order.refund_status || '').toLowerCase().trim();
+
+  if (filter === 'paid') {
+    return isPaidOnlineOrder(order);
+  }
+  if (filter === 'cod') {
+    return !isPaidOnlineOrder(order);
+  }
+  if (filter === 'pending_review') {
+    return !status || status === 'pending' || status === 'confirmed' || status === 'placed';
+  }
+  if (filter === 'packing') {
+    return status === 'packing' || status === 'in_packing';
+  }
+  if (filter === 'packed') {
+    return status === 'packed' || status === 'ready';
+  }
+  if (filter === 'refund_pending') {
+    return refundStatus === 'pending';
+  }
+  if (filter === 'refunded') {
+    return refundStatus === 'completed';
+  }
+
+  const ts = referenceTimestamp ?? order.placed_at ?? order.updated_at;
+  if (!ts) return false;
+  const orderTime = new Date(ts).getTime();
+  if (Number.isNaN(orderTime)) return false;
+
+  if (filter === 'today') {
+    const now = new Date(nowMs);
+    const startOfToday = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate()
+    ).getTime();
+    return orderTime >= startOfToday;
+  }
+
+  if (filter === 'last7') {
+    return orderTime >= nowMs - 7 * 24 * 60 * 60 * 1000;
+  }
+
+  return true;
 }

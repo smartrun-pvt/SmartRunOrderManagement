@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Order, OrderItem } from '../types';
-import { formatShortId } from '../utils/formatters';
-import { Package, ShoppingBag, User } from 'lucide-react';
+import { formatShortDropLocation, formatShortId } from '../utils/formatters';
+import { Bike, MapPin, Package, ShoppingBag, Target, User } from 'lucide-react';
 
 export interface HistoryOrderListProps {
   orders: Order[];
@@ -158,6 +158,42 @@ export const HistoryOrderList: React.FC<HistoryOrderListProps> = ({
                 1;
               const customerName =
                 order.recipient_name || (order as any).customer_name || 'Customer';
+              const isInTransit = statusLabel === 'In Transit';
+              const riderName = order.delivery?.delivery_partner?.name || '';
+              const displayPersonName = isInTransit
+                ? riderName || 'Unassigned'
+                : customerName;
+              const deliveryStatus = (order.delivery?.status || '').toLowerCase();
+              const orderStatus = (order.status || '').toLowerCase();
+              const hasPickedUpAt = Boolean(order.delivery?.picked_up_at);
+              const warehouseLabel =
+                order.delivery?.delivery_partner?.current_hub?.trim() || 'Warehouse';
+              const dropLabel = formatShortDropLocation(order);
+              const fullDropAddress = [
+                order.address_line1,
+                order.address_line2,
+                order.city,
+                order.state,
+                order.pincode,
+              ]
+                .filter(Boolean)
+                .join(', ');
+              const riderLineWidthClass =
+                deliveryStatus === 'delivered'
+                  ? 'flex-1'
+                  : deliveryStatus === 'in_transit' || hasPickedUpAt || orderStatus === 'shipped'
+                  ? 'w-[62%]'
+                  : deliveryStatus === 'assigned'
+                  ? 'w-[28%]'
+                  : 'w-[12%]';
+              const riderStatusTooltip =
+                deliveryStatus === 'delivered'
+                  ? 'Delivered'
+                  : deliveryStatus === 'in_transit' || hasPickedUpAt || orderStatus === 'shipped'
+                  ? 'In transit'
+                  : deliveryStatus === 'assigned'
+                  ? 'Assigned'
+                  : 'At warehouse';
               const timeLabel = formatOrderTime(getTimestamp(order));
 
               return (
@@ -190,26 +226,94 @@ export const HistoryOrderList: React.FC<HistoryOrderListProps> = ({
 
                     {/* Right: Status + Short Order ID */}
                     <div className="text-right shrink-0 pl-2">
-                      <p className="text-[15px] font-semibold text-[#111111] leading-snug">
-                        {statusLabel === 'Delivered' ? 'Shipped' : statusLabel}
-                      </p>
+                      {isInTransit ? (
+                        <span className="inline-block px-2.5 py-0.5 rounded-md bg-[#FFF7E0] text-[#D98A00] text-[12px] sm:text-[13px] font-semibold leading-snug whitespace-nowrap">
+                          In Transit
+                        </span>
+                      ) : (
+                        <p className="text-[15px] font-semibold text-[#111111] leading-snug">
+                          {statusLabel === 'Delivered' ? 'Shipped' : statusLabel}
+                        </p>
+                      )}
                       <p className="text-xs text-slate-500 font-mono-code mt-0.5 leading-snug">
                         #{formatShortId(order.id)}
                       </p>
                     </div>
                   </div>
 
-                  {/* Bottom Meta Row: Pcs + Customer Name */}
+                  {/* Bottom Meta Row: Pcs + Rider Name (In Transit) or Customer Name */}
                   <div className="mt-2.5 flex items-center gap-5 text-xs text-slate-600">
                     <span className="inline-flex items-center gap-1.5 shrink-0">
                       <ShoppingBag className="w-3.5 h-3.5 text-slate-700 stroke-[2] fill-none shrink-0" />
                       <span>{totalPcs} Pcs</span>
                     </span>
                     <span className="inline-flex items-center gap-1.5 min-w-0">
-                      <User className="w-3.5 h-3.5 text-slate-500 fill-slate-500/80 shrink-0" />
-                      <span className="truncate">{customerName}</span>
+                      {isInTransit ? (
+                        <Bike className="w-4 h-4 text-slate-700 stroke-[2.1] shrink-0" />
+                      ) : (
+                        <User className="w-3.5 h-3.5 text-slate-500 fill-slate-500/80 shrink-0" />
+                      )}
+                      <span className="truncate">{displayPersonName}</span>
                     </span>
                   </div>
+
+                  {/* Transit Horizontal Dashed Line (In Transit rows only) */}
+                  {isInTransit && (
+                    <div
+                      className="mt-3 pt-1"
+                      aria-label={`Transit from ${warehouseLabel} to ${dropLabel} (${riderStatusTooltip})`}
+                    >
+                      <div className="relative flex items-center">
+                        {/* Start: Warehouse origin target dot */}
+                        <span
+                          title={`Warehouse: ${warehouseLabel}`}
+                          className="relative z-10 flex items-center justify-center shrink-0 text-[#E84C2B] bg-white"
+                        >
+                          <Target className="w-4 h-4 stroke-[2.2]" />
+                        </span>
+
+                        {/* Completed dashed segment */}
+                        <div
+                          className={`border-t-2 border-dashed border-[#E84C2B] mx-1.5 ${riderLineWidthClass}`}
+                        />
+
+                        {/* Middle: Rider live location dot */}
+                        <span
+                          title={
+                            riderName
+                              ? `Rider: ${riderName} · ${riderStatusTooltip}`
+                              : `Rider: Unassigned · ${riderStatusTooltip}`
+                          }
+                          className="relative z-10 w-3.5 h-3.5 rounded-full border-[3px] border-[#E84C2B] bg-white shadow-[0_0_0_4px_rgba(232,76,43,0.18)] shrink-0"
+                        />
+
+                        {/* Remaining dashed segment */}
+                        {deliveryStatus !== 'delivered' && (
+                          <div className="border-t-2 border-dashed border-slate-300 mx-1.5 flex-1" />
+                        )}
+
+                        {/* End: Customer drop location pin */}
+                        <span
+                          title={`Drop location: ${fullDropAddress || dropLabel}`}
+                          className="relative z-10 flex items-center justify-center shrink-0 text-slate-400 bg-white"
+                        >
+                          <MapPin className="w-4 h-4 stroke-[2]" />
+                        </span>
+                      </div>
+
+                      <div className="mt-1.5 flex items-center justify-between gap-3 text-[11px] text-slate-500">
+                        <span className="truncate max-w-[46%]" title={warehouseLabel}>
+                          {warehouseLabel}
+                        </span>
+                        <span
+                          className="truncate max-w-[46%] text-right"
+                          title={fullDropAddress || dropLabel}
+                        >
+                          {dropLabel}
+                        </span>
+                      </div>
+                    </div>
+                  )}
                 </Link>
               );
             })}

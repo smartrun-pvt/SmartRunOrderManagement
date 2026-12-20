@@ -8,6 +8,10 @@ import {
   isPermissionError,
   formatErrorMessage,
   formatMinutesOrDash,
+  isOrderOnTheWay,
+  classifyOrderTab,
+  matchesOrderSearchQuery,
+  matchesOrderFilter,
 } from './orderHelpers';
 
 describe('sanitizeSearchTerm', () => {
@@ -96,5 +100,279 @@ describe('formatMinutesOrDash', () => {
     assert.equal(formatMinutesOrDash(undefined), '-');
     assert.equal(formatMinutesOrDash(Number.NaN), '-');
     assert.equal(formatMinutesOrDash(18), '18m');
+  });
+});
+
+describe('isOrderOnTheWay & classifyOrderTab (strict On The Way contract)', () => {
+  it('excludes pending, confirmed, packing, packed, and ready orders without rider pickup', () => {
+    for (const status of ['pending', 'confirmed', 'packing', 'packed', 'ready']) {
+      assert.equal(isOrderOnTheWay({ status, delivery: null }), false, `status=${status}`);
+      assert.equal(classifyOrderTab({ status, delivery: null }), 'to-pack', `status=${status}`);
+    }
+  });
+
+  it('excludes orders when rider is assigned but has NOT picked up yet', () => {
+    const assignedNotPickedUp = {
+      id: 'd1',
+      order_id: 'o1',
+      delivery_partner_id: 'r1',
+      status: 'assigned' as const,
+      picked_up_at: null,
+    };
+    assert.equal(isOrderOnTheWay({ status: 'packed', delivery: assignedNotPickedUp }), false);
+    assert.equal(classifyOrderTab({ status: 'packed', delivery: assignedNotPickedUp }), 'to-pack');
+    assert.equal(isOrderOnTheWay({ status: 'shipped', delivery: assignedNotPickedUp }), false);
+    assert.equal(classifyOrderTab({ status: 'shipped', delivery: assignedNotPickedUp }), 'to-pack');
+  });
+
+  it('excludes shipped orders with no assigned rider', () => {
+    assert.equal(isOrderOnTheWay({ status: 'shipped', delivery: null }), false);
+    assert.equal(
+      isOrderOnTheWay({
+        status: 'shipped',
+        delivery: {
+          id: 'd1',
+          order_id: 'o1',
+          delivery_partner_id: null,
+          status: 'unassigned',
+        },
+      }),
+      false
+    );
+    assert.equal(
+      isOrderOnTheWay({
+        status: 'shipped',
+        delivery: {
+          id: 'd1',
+          order_id: 'o1',
+          delivery_partner_id: '   ',
+          status: 'in_transit',
+          picked_up_at: '2026-12-20T10:00:00Z',
+        },
+      }),
+      false
+    );
+  });
+
+  it('excludes pre-pickup order statuses even if delivery claims in_transit', () => {
+    for (const status of ['pending', 'confirmed', 'packing']) {
+      assert.equal(
+        isOrderOnTheWay({
+          status,
+          delivery: {
+            id: 'd1',
+            order_id: 'o1',
+            delivery_partner_id: 'r1',
+            status: 'in_transit',
+            picked_up_at: '2026-12-20T10:00:00Z',
+          },
+        }),
+        false
+      );
+    }
+  });
+
+  it('includes orders ONLY when rider is assigned AND picked up / in transit', () => {
+    assert.equal(
+      isOrderOnTheWay({
+        status: 'shipped',
+        delivery: {
+          id: 'd1',
+          order_id: 'o1',
+          delivery_partner_id: 'r1',
+          status: 'in_transit',
+          picked_up_at: '2026-12-20T10:00:00Z',
+        },
+      }),
+      true
+    );
+    assert.equal(
+      classifyOrderTab({
+        status: 'packed',
+        delivery: {
+          id: 'd1',
+          order_id: 'o1',
+          delivery_partner_id: 'r1',
+          status: 'in_transit',
+          picked_up_at: '2026-12-20T10:00:00Z',
+        },
+      }),
+      'on-the-way'
+    );
+    assert.equal(
+      classifyOrderTab({
+        status: 'shipped',
+        delivery: {
+          id: 'd1',
+          order_id: 'o1',
+          delivery_partner_id: 'r1',
+          status: 'assigned',
+          picked_up_at: '2026-12-20T10:00:00Z',
+        },
+      }),
+      'on-the-way'
+    );
+    assert.equal(
+      classifyOrderTab({
+        status: 'shipped',
+        delivery: {
+          id: 'd1',
+          order_id: 'o1',
+          delivery_partner: {
+            id: 'r1',
+            name: 'Amit',
+            phone: '9999999999',
+            vehicle_type: 'bike',
+            vehicle_number: 'WB01AB1234',
+            is_active: true,
+            rating: 5,
+          },
+          status: 'in_transit',
+        },
+      }),
+      'on-the-way'
+    );
+    assert.equal(
+      isOrderOnTheWay({
+        status: 'shipped',
+        delivery: {
+          id: 'd1',
+          order_id: 'o1',
+          delivery_partner_id: 'r1',
+          status: 'picked_up' as any,
+        },
+      }),
+      true
+    );
+  });
+
+  it('routes delivered, cancelled, and failed orders/deliveries to completed or cancelled', () => {
+    assert.equal(
+      classifyOrderTab({
+        status: 'delivered',
+        delivery: { id: 'd1', order_id: 'o1', delivery_partner_id: 'r1', status: 'in_transit' },
+      }),
+      'completed'
+    );
+    assert.equal(
+      classifyOrderTab({
+        status: 'shipped',
+        delivery: { id: 'd1', order_id: 'o1', delivery_partner_id: 'r1', status: 'delivered' },
+      }),
+      'completed'
+    );
+    assert.equal(
+      classifyOrderTab({
+        status: 'cancelled',
+        delivery: { id: 'd1', order_id: 'o1', delivery_partner_id: 'r1', status: 'in_transit' },
+      }),
+      'cancelled'
+    );
+    assert.equal(
+      classifyOrderTab({
+        status: 'shipped',
+        delivery: { id: 'd1', order_id: 'o1', delivery_partner_id: 'r1', status: 'failed' },
+      }),
+      'cancelled'
+    );
+  });
+});
+
+describe('matchesOrderSearchQuery', () => {
+  const sampleOrder = {
+    id: '0d0d0e2d-0d49-4cd2-98be-475a2c1f6e61',
+    short_id: '0D0D0E2D',
+    recipient_name: 'Priya Das',
+    recipient_phone: '9876543210',
+    address_line1: 'Action Area 1, Newtown',
+    city: 'Kolkata',
+    state: 'West Bengal',
+    pincode: '700156',
+    order_items: [
+      {
+        id: 'i1',
+        order_id: '0d0d0e2d-0d49-4cd2-98be-475a2c1f6e61',
+        product_name: 'Anchor Roma Switch',
+        quantity: 2,
+        price_at_purchase: 120,
+        sku: 'ANC-SW-101',
+        brand: 'Anchor',
+      },
+    ],
+    delivery: {
+      id: 'd1',
+      order_id: '0d0d0e2d-0d49-4cd2-98be-475a2c1f6e61',
+      delivery_partner_id: 'r1',
+      status: 'in_transit' as const,
+      delivery_partner: {
+        id: 'r1',
+        name: 'Rahul Sen',
+        phone: '9000011111',
+        vehicle_type: 'bike' as const,
+        vehicle_number: 'WB01AA1111',
+        is_active: true,
+        rating: 4.9,
+        current_hub: 'Salt Lake Hub',
+      },
+    },
+  };
+
+  it('matches all orders when query is blank', () => {
+    assert.equal(matchesOrderSearchQuery(sampleOrder, ''), true);
+    assert.equal(matchesOrderSearchQuery(sampleOrder, '   '), true);
+    assert.equal(matchesOrderSearchQuery(sampleOrder, null), true);
+  });
+
+  it('matches order ID, short ID with #, customer, location, product, SKU, and rider', () => {
+    assert.equal(matchesOrderSearchQuery(sampleOrder, '#0d0d0e2d'), true);
+    assert.equal(matchesOrderSearchQuery(sampleOrder, '0d0d'), true);
+    assert.equal(matchesOrderSearchQuery(sampleOrder, 'priya'), true);
+    assert.equal(matchesOrderSearchQuery(sampleOrder, '98765'), true);
+    assert.equal(matchesOrderSearchQuery(sampleOrder, 'newtown'), true);
+    assert.equal(matchesOrderSearchQuery(sampleOrder, '700156'), true);
+    assert.equal(matchesOrderSearchQuery(sampleOrder, 'roma switch'), true);
+    assert.equal(matchesOrderSearchQuery(sampleOrder, 'anc-sw-101'), true);
+    assert.equal(matchesOrderSearchQuery(sampleOrder, 'rahul sen'), true);
+    assert.equal(matchesOrderSearchQuery(sampleOrder, 'salt lake'), true);
+  });
+
+  it('returns false when query does not match any field', () => {
+    assert.equal(matchesOrderSearchQuery(sampleOrder, 'nonexistent-xyz'), false);
+  });
+});
+
+describe('matchesOrderFilter', () => {
+  const fixedNow = new Date('2026-12-20T12:00:00Z').getTime();
+
+  it('filters paid online vs COD orders', () => {
+    assert.equal(matchesOrderFilter({ payment_status: 'paid' }, 'paid'), true);
+    assert.equal(matchesOrderFilter({ payment_status: 'paid' }, 'cod'), false);
+    assert.equal(matchesOrderFilter({ payment_status: 'pending', payment_method: 'cod' }, 'cod'), true);
+    assert.equal(matchesOrderFilter({ payment_status: 'pending', payment_method: 'cod' }, 'paid'), false);
+  });
+
+  it('filters To Pack stages accurately', () => {
+    assert.equal(matchesOrderFilter({ status: 'pending' }, 'pending_review'), true);
+    assert.equal(matchesOrderFilter({ status: 'confirmed' }, 'pending_review'), true);
+    assert.equal(matchesOrderFilter({ status: 'packing' }, 'packing'), true);
+    assert.equal(matchesOrderFilter({ status: 'packed' }, 'packed'), true);
+    assert.equal(matchesOrderFilter({ status: 'packing' }, 'packed'), false);
+  });
+
+  it('filters refund statuses for cancelled orders', () => {
+    assert.equal(matchesOrderFilter({ refund_status: 'pending' }, 'refund_pending'), true);
+    assert.equal(matchesOrderFilter({ refund_status: 'completed' }, 'refunded'), true);
+    assert.equal(matchesOrderFilter({ refund_status: 'not_applicable' }, 'refund_pending'), false);
+  });
+
+  it('filters today and last7 using the provided timestamp', () => {
+    const todayIso = new Date('2026-12-20T08:00:00Z').toISOString();
+    const threeDaysAgoIso = new Date('2026-12-17T08:00:00Z').toISOString();
+    const tenDaysAgoIso = new Date('2026-12-10T08:00:00Z').toISOString();
+
+    assert.equal(matchesOrderFilter({}, 'today', todayIso, fixedNow), true);
+    assert.equal(matchesOrderFilter({}, 'today', threeDaysAgoIso, fixedNow), false);
+    assert.equal(matchesOrderFilter({}, 'last7', threeDaysAgoIso, fixedNow), true);
+    assert.equal(matchesOrderFilter({}, 'last7', tenDaysAgoIso, fixedNow), false);
   });
 });

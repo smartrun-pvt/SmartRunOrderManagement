@@ -2,8 +2,25 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate, useLocation, useSearchParams } from 'react-router-dom';
 import { DeliveredOrdersPage } from './DeliveredOrdersPage';
 import { CancelledOrdersPage } from './CancelledOrdersPage';
-import { Search, X } from 'lucide-react';
 import { useSwipeGesture } from '../hooks/useSwipeGesture';
+import { NavbarSearchFilter, type FilterOptionItem } from '../components/NavbarSearchFilter';
+import type { OrderFilterOption } from '../utils/orderHelpers';
+
+const DELIVERED_FILTER_OPTIONS: FilterOptionItem[] = [
+  { value: 'all', label: 'All Orders' },
+  { value: 'today', label: 'Today' },
+  { value: 'last7', label: 'Last 7 Days' },
+  { value: 'paid', label: 'Paid Online' },
+  { value: 'cod', label: 'Cash / COD' },
+];
+
+const CANCELLED_FILTER_OPTIONS: FilterOptionItem[] = [
+  { value: 'all', label: 'All Orders' },
+  { value: 'today', label: 'Today' },
+  { value: 'last7', label: 'Last 7 Days' },
+  { value: 'refund_pending', label: 'Refund Pending' },
+  { value: 'refunded', label: 'Refunded' },
+];
 
 export interface OrderHistoryPageProps {
   defaultTab?: 'delivered' | 'cancelled';
@@ -27,6 +44,7 @@ export const OrderHistoryPage: React.FC<OrderHistoryPageProps> = ({ defaultTab }
   const [activeTab, setActiveTab] = useState<'delivered' | 'cancelled'>(resolveCurrentTab);
   const [slideDirection, setSlideDirection] = useState<'left' | 'right' | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const [filterOption, setFilterOption] = useState<OrderFilterOption>('all');
 
   useEffect(() => {
     setActiveTab(resolveCurrentTab());
@@ -55,6 +73,7 @@ export const OrderHistoryPage: React.FC<OrderHistoryPageProps> = ({ defaultTab }
         setSlideDirection(tab === 'cancelled' ? 'right' : 'left');
       }
       setActiveTab(tab);
+      setFilterOption('all');
       if (tab === 'delivered') {
         navigate('/delivered', { replace: true });
       } else {
@@ -146,28 +165,19 @@ export const OrderHistoryPage: React.FC<OrderHistoryPageProps> = ({ defaultTab }
             </button>
           </div>
 
-          {/* Search Bar: 2nd line full-width on phone, right side on tablet/laptop */}
-          <div className="order-2 w-full sm:flex-1 sm:max-w-xs md:max-w-sm lg:max-w-md sm:ml-auto relative">
-            <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              id={activeTab === 'delivered' ? 'input-search-delivered' : 'input-search-cancelled'}
-              type="text"
-              placeholder="Search Order.."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full pl-9 pr-8 py-2 text-xs sm:text-sm bg-white border border-slate-300 text-slate-900 placeholder:text-slate-500 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-slate-400/30 focus:border-slate-500 transition"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery('')}
-                aria-label="Clear search"
-                className="p-1 text-slate-400 hover:text-slate-700 absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
+          {/* Search Bar + Blue Filter Dropdown: 2nd line on phone, right side on tablet/laptop */}
+          <NavbarSearchFilter
+            inputId={activeTab === 'delivered' ? 'input-search-delivered' : 'input-search-cancelled'}
+            filterButtonId={activeTab === 'delivered' ? 'btn-filter-delivered' : 'btn-filter-cancelled'}
+            searchQuery={searchQuery}
+            onSearchChange={setSearchQuery}
+            searchAriaLabel={activeTab === 'delivered' ? 'Search Delivered orders' : 'Search Cancelled orders'}
+            placeholder="Search order id.."
+            filterValue={filterOption}
+            filterOptions={activeTab === 'delivered' ? DELIVERED_FILTER_OPTIONS : CANCELLED_FILTER_OPTIONS}
+            onFilterChange={setFilterOption}
+            filterAriaLabel={activeTab === 'delivered' ? 'Filter Delivered orders' : 'Filter Cancelled orders'}
+          />
         </div>
       </header>
 
@@ -183,9 +193,9 @@ export const OrderHistoryPage: React.FC<OrderHistoryPageProps> = ({ defaultTab }
         }
       >
         {activeTab === 'delivered' ? (
-          <DeliveredOrdersPage searchQuery={searchQuery} hideToolbar />
+          <DeliveredOrdersPage searchQuery={searchQuery} filterOption={filterOption} hideToolbar />
         ) : (
-          <CancelledOrdersPage searchQuery={searchQuery} hideToolbar />
+          <CancelledOrdersPage searchQuery={searchQuery} filterOption={filterOption} hideToolbar />
         )}
       </div>
     </div>

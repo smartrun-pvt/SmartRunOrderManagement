@@ -12,15 +12,23 @@ import {
   formatTimeElapsed,
   formatShortId,
 } from '../utils/formatters';
-import { formatErrorMessage } from '../utils/orderHelpers';
+import {
+  classifyOrderTab,
+  formatErrorMessage,
+  matchesOrderFilter,
+  matchesOrderSearchQuery,
+  type OrderFilterOption,
+} from '../utils/orderHelpers';
 import {
   AlertCircle,
   Bell,
   Check,
   RefreshCw,
+  Search,
   Truck,
   X,
 } from 'lucide-react';
+import { NavbarSearchFilter, type FilterOptionItem } from '../components/NavbarSearchFilter';
 import { useNotifications } from '../context/NotificationContext';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
@@ -31,6 +39,22 @@ import { HistoryOrderList, HistoryOrderListSkeleton } from '../components/Histor
 type OrderTab = 'to-pack' | 'on-the-way';
 
 const TAB_ORDER: OrderTab[] = ['to-pack', 'on-the-way'];
+
+const TO_PACK_FILTER_OPTIONS: FilterOptionItem[] = [
+  { value: 'all', label: 'All Orders' },
+  { value: 'pending_review', label: 'New / Pending' },
+  { value: 'packing', label: 'Packing' },
+  { value: 'packed', label: 'Packed / Ready' },
+  { value: 'paid', label: 'Paid Online' },
+  { value: 'cod', label: 'Cash / COD' },
+];
+
+const ON_THE_WAY_FILTER_OPTIONS: FilterOptionItem[] = [
+  { value: 'all', label: 'All Orders' },
+  { value: 'today', label: 'Today' },
+  { value: 'paid', label: 'Paid Online' },
+  { value: 'cod', label: 'Cash / COD' },
+];
 
 export interface OrdersListPageProps {
   defaultTab?: 'order' | 'packing' | 'packed' | 'dispatch' | OrderTab;
@@ -43,32 +67,6 @@ interface DisplayItem {
   detail: string;
   isService: boolean;
 }
-
-const getRawStatus = (order: Order): string =>
-  (order.status || '').toLowerCase().trim();
-
-const mapToTab = (order: Order): OrderTab | 'completed' | 'cancelled' => {
-  const s = getRawStatus(order);
-  if (s === 'cancelled' || s === 'canceled' || s === 'rejected' || s === 'failed') {
-    return 'cancelled';
-  }
-  if (s === 'delivered' || s === 'completed') {
-    return 'completed';
-  }
-  if (
-    s === 'packing' ||
-    s === 'in_packing' ||
-    s === 'packed' ||
-    s === 'ready' ||
-    s === 'shipped' ||
-    s === 'dispatched' ||
-    s === 'out_for_delivery' ||
-    s === 'on-the-way'
-  ) {
-    return 'on-the-way';
-  }
-  return 'to-pack';
-};
 
 const getDisplayItems = (order: Order): DisplayItem[] => {
   const rawItems =
@@ -194,6 +192,8 @@ export const OrdersListPage: React.FC<OrdersListPageProps> = ({ defaultTab }) =>
   const [activeTab, setActiveTab] = useState<OrderTab>(resolveCurrentTab);
   const [slideDirection, setSlideDirection] = useState<'left' | 'right' | null>(null);
   const [orders, setOrders] = useState<Order[]>([]);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [filterOption, setFilterOption] = useState<OrderFilterOption>('all');
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
@@ -204,6 +204,15 @@ export const OrdersListPage: React.FC<OrdersListPageProps> = ({ defaultTab }) =>
     shortId: string;
   } | null>(null);
   const isFetchingRef = useRef(false);
+  const pendingRefetchRef = useRef(false);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   const { canManageAdminActions } = useAuth();
   const { showToast } = useToast();
@@ -254,6 +263,7 @@ export const OrdersListPage: React.FC<OrdersListPageProps> = ({ defaultTab }) =>
         setSlideDirection(nextIdx > currentIdx ? 'right' : 'left');
       }
       setActiveTab(tab);
+      setFilterOption('all');
       if (tab === 'to-pack') {
         navigate('/orders', { replace: true });
       } else {
@@ -286,28 +296,45 @@ export const OrdersListPage: React.FC<OrdersListPageProps> = ({ defaultTab }) =>
   });
 
   const loadOrders = useCallback(async (isSilent = false) => {
-    if (isFetchingRef.current) return;
+    if (isFetchingRef.current) {
+      pendingRefetchRef.current = true;
+      return;
+    }
     isFetchingRef.current = true;
+    pendingRefetchRef.current = false;
 
     if (isSilent) setRefreshing(true);
     else setLoading(true);
     setError(null);
 
+    let shouldRefetch = false;
     try {
       const result = await fetchOrdersList({
         sortBy: 'placed_at_desc',
         pageSize: 500,
       });
+      if (!isMountedRef.current) return;
       setOrders(result.orders || []);
       setFromCache(result.fromCache);
     } catch (err) {
+      if (!isMountedRef.current) return;
       const msg = formatErrorMessage(err, 'Failed to load orders from database.');
       setError(msg);
       if (!isSilent) showToast(msg, 'error');
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (isMountedRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
       isFetchingRef.current = false;
+      if (pendingRefetchRef.current && isMountedRef.current) {
+        pendingRefetchRef.current = false;
+        shouldRefetch = true;
+      }
+    }
+
+    if (shouldRefetch) {
+      void loadOrders(true);
     }
   }, [showToast]);
 
@@ -315,7 +342,7 @@ export const OrdersListPage: React.FC<OrdersListPageProps> = ({ defaultTab }) =>
     loadOrders(false);
   }, [loadOrders]);
 
-  // Realtime sync + notification event sync + 15s polling fallback
+  // Realtime sync + notification/focus/online event sync + 15s polling fallback
   useEffect(() => {
     const channel = supabase
       .channel('merged_orders_view_realtime')
@@ -324,12 +351,26 @@ export const OrdersListPage: React.FC<OrdersListPageProps> = ({ defaultTab }) =>
         { event: '*', schema: 'public', table: 'orders' },
         () => loadOrders(true)
       )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'deliveries' },
+        () => loadOrders(true)
+      )
       .subscribe();
 
     const handleNewOrderEvent = () => loadOrders(true);
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        loadOrders(true);
+      }
+    };
+
     window.addEventListener('new-order-received', handleNewOrderEvent);
     window.addEventListener('order-status-changed', handleNewOrderEvent);
     window.addEventListener('order_status_updated', handleNewOrderEvent);
+    window.addEventListener('rider_assigned', handleNewOrderEvent);
+    window.addEventListener('online', handleNewOrderEvent);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
 
     const pollInterval = setInterval(() => {
       loadOrders(true);
@@ -340,6 +381,9 @@ export const OrdersListPage: React.FC<OrdersListPageProps> = ({ defaultTab }) =>
       window.removeEventListener('new-order-received', handleNewOrderEvent);
       window.removeEventListener('order-status-changed', handleNewOrderEvent);
       window.removeEventListener('order_status_updated', handleNewOrderEvent);
+      window.removeEventListener('rider_assigned', handleNewOrderEvent);
+      window.removeEventListener('online', handleNewOrderEvent);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       clearInterval(pollInterval);
     };
   }, [loadOrders]);
@@ -382,8 +426,25 @@ export const OrdersListPage: React.FC<OrdersListPageProps> = ({ defaultTab }) =>
     }
   };
 
-  const toPackOrders = orders.filter((o) => mapToTab(o) === 'to-pack');
-  const onTheWayOrders = orders.filter((o) => mapToTab(o) === 'on-the-way');
+  const toPackOrders = orders.filter((o) => classifyOrderTab(o) === 'to-pack');
+  const onTheWayOrders = orders.filter((o) => classifyOrderTab(o) === 'on-the-way');
+  const hasSearchQuery = searchQuery.trim().length > 0;
+  const hasActiveFilter = filterOption !== 'all';
+  const hasSearchOrFilter = hasSearchQuery || hasActiveFilter;
+  const filteredToPackOrders = toPackOrders.filter(
+    (o) =>
+      matchesOrderSearchQuery(o, searchQuery) &&
+      matchesOrderFilter(o, filterOption, o.placed_at)
+  );
+  const filteredOnTheWayOrders = onTheWayOrders.filter(
+    (o) =>
+      matchesOrderSearchQuery(o, searchQuery) &&
+      matchesOrderFilter(
+        o,
+        filterOption,
+        o.delivery?.picked_up_at || o.shipped_at || o.updated_at || o.placed_at
+      )
+  );
 
   const counts = {
     toPack: toPackOrders.length,
@@ -397,62 +458,91 @@ export const OrdersListPage: React.FC<OrdersListPageProps> = ({ defaultTab }) =>
     <div
       {...swipeHandlers}
       id="view-orders"
-      className="space-y-3.5 touch-pan-y min-h-[75vh] pt-[66px] sm:pt-[64px] pb-4 overflow-x-clip no-scrollbar"
+      className="space-y-3.5 touch-pan-y min-h-[75vh] pt-[120px] sm:pt-[64px] pb-4 overflow-x-clip no-scrollbar"
     >
-      {/* Full-Bleed Grey Rectangle Navbar (matches History page navbar) */}
-      <header className="fixed top-0 inset-x-0 z-30 bg-slate-200 pt-safe border-b border-slate-300 shadow-2xs rounded-none">
-        <div className="relative grid grid-cols-2 w-full max-w-7xl mx-auto h-[68px] sm:h-[76px] bg-slate-200 rounded-none no-scrollbar">
-          {/* Seamless Sliding Burnt Orange Active Line (#d9541e) */}
+      {/* Unified Grey Fixed Navbar (matches History page navbar): 1 line on tablet/laptop (Tabs left, Search right), 2 lines on phone (Tabs top, Search below) */}
+      <header
+        id="orders-unified-navbar"
+        className="fixed top-0 inset-x-0 z-30 bg-slate-200 pt-safe border-b border-slate-300 shadow-2xs"
+      >
+        <div className="w-full max-w-7xl mx-auto px-3 sm:px-6 pt-2 pb-3 sm:py-4 sm:min-h-[76px] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 sm:gap-4">
+          {/* Tabs: 1st line on phone, left side on tablet/laptop */}
           <div
-            aria-hidden="true"
-            className={`absolute bottom-0 left-0 w-1/2 h-[3px] bg-[#d9541e] transition-transform duration-300 ease-out pointer-events-none ${sliderTranslateClass}`}
-          />
-
-          <button
-            type="button"
-            id="filter-btn-to-pack"
-            onClick={() => handleTabChange('to-pack')}
-            className={`relative z-10 w-full h-full min-h-[68px] sm:min-h-[76px] px-2 rounded-none bg-transparent text-xs sm:text-sm tracking-wide flex items-center justify-center gap-1.5 cursor-pointer select-none focus:outline-none ${
-              activeTab === 'to-pack'
-                ? 'font-bold text-[#111111]'
-                : 'font-medium text-[#111111]/65'
-            }`}
+            id="orders-top-navbar"
+            role="tablist"
+            aria-label="Orders stages navigation"
+            className="order-1 relative grid grid-cols-2 sm:inline-grid shrink-0 w-full sm:w-auto sm:min-w-[260px]"
           >
-            <span className="truncate">To Pack</span>
-            <span
-              id="count-to-pack"
-              className={`text-xs sm:text-sm leading-none ${
+            {/* Seamless Sliding Burnt Orange Underline */}
+            <div
+              aria-hidden="true"
+              className={`absolute bottom-0 left-0 w-1/2 h-[3px] bg-[#d9541e] transition-transform duration-300 ease-out pointer-events-none ${sliderTranslateClass}`}
+            />
+
+            <button
+              type="button"
+              id="filter-btn-to-pack"
+              role="tab"
+              aria-selected={activeTab === 'to-pack'}
+              onClick={() => handleTabChange('to-pack')}
+              className={`px-3 py-3.5 sm:py-2.5 min-h-[52px] sm:min-h-[44px] flex items-center justify-center gap-1.5 text-xs sm:text-sm tracking-wide cursor-pointer select-none whitespace-nowrap bg-transparent focus:outline-none ${
                 activeTab === 'to-pack'
                   ? 'font-bold text-[#111111]'
-                  : 'font-medium text-[#111111]/60'
+                  : 'font-medium text-[#111111]/65'
               }`}
             >
-              {counts.toPack}
-            </span>
-          </button>
+              <span className="truncate">To Pack</span>
+              <span
+                id="count-to-pack"
+                className={`text-xs sm:text-sm leading-none ${
+                  activeTab === 'to-pack'
+                    ? 'font-bold text-[#111111]'
+                    : 'font-medium text-[#111111]/60'
+                }`}
+              >
+                {counts.toPack}
+              </span>
+            </button>
 
-          <button
-            type="button"
-            id="filter-btn-on-the-way"
-            onClick={() => handleTabChange('on-the-way')}
-            className={`relative z-10 w-full h-full min-h-[68px] sm:min-h-[76px] px-2 rounded-none bg-transparent text-xs sm:text-sm tracking-wide flex items-center justify-center gap-1.5 cursor-pointer select-none focus:outline-none ${
-              activeTab === 'on-the-way'
-                ? 'font-bold text-[#111111]'
-                : 'font-medium text-[#111111]/65'
-            }`}
-          >
-            <span className="truncate">On The Way</span>
-            <span
-              id="count-on-the-way"
-              className={`text-xs sm:text-sm leading-none ${
+            <button
+              type="button"
+              id="filter-btn-on-the-way"
+              role="tab"
+              aria-selected={activeTab === 'on-the-way'}
+              onClick={() => handleTabChange('on-the-way')}
+              className={`px-3 py-3.5 sm:py-2.5 min-h-[52px] sm:min-h-[44px] flex items-center justify-center gap-1.5 text-xs sm:text-sm tracking-wide cursor-pointer select-none whitespace-nowrap bg-transparent focus:outline-none ${
                 activeTab === 'on-the-way'
                   ? 'font-bold text-[#111111]'
-                  : 'font-medium text-[#111111]/60'
+                  : 'font-medium text-[#111111]/65'
               }`}
             >
-              {counts.onTheWay}
-            </span>
-          </button>
+              <span className="truncate">On The Way</span>
+              <span
+                id="count-on-the-way"
+                className={`text-xs sm:text-sm leading-none ${
+                  activeTab === 'on-the-way'
+                    ? 'font-bold text-[#111111]'
+                    : 'font-medium text-[#111111]/60'
+                }`}
+              >
+                {counts.onTheWay}
+              </span>
+            </button>
+          </div>
+
+          {/* Search Bar + Blue Filter Dropdown: 2nd line on phone, right side on tablet/laptop */}
+          <NavbarSearchFilter
+            inputId={activeTab === 'to-pack' ? 'input-search-to-pack' : 'input-search-on-the-way'}
+            filterButtonId={activeTab === 'to-pack' ? 'btn-filter-to-pack' : 'btn-filter-on-the-way'}
+            searchQuery={searchQuery}
+            onSearchChange={setSearchQuery}
+            searchAriaLabel={activeTab === 'to-pack' ? 'Search To Pack orders' : 'Search On The Way orders'}
+            placeholder="Search order id.."
+            filterValue={filterOption}
+            filterOptions={activeTab === 'to-pack' ? TO_PACK_FILTER_OPTIONS : ON_THE_WAY_FILTER_OPTIONS}
+            onFilterChange={setFilterOption}
+            filterAriaLabel={activeTab === 'to-pack' ? 'Filter To Pack orders' : 'Filter On The Way orders'}
+          />
         </div>
       </header>
 
@@ -541,22 +631,44 @@ export const OrdersListPage: React.FC<OrdersListPageProps> = ({ defaultTab }) =>
           {/* ================= SUB-LIST: TO PACK ================= */}
           {activeTab === 'to-pack' && (
             <div id="sublist-to-pack" className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-              {toPackOrders.length === 0 ? (
+              {filteredToPackOrders.length === 0 ? (
                 <div className="md:col-span-2 bg-white rounded-2xl p-8 text-center border border-slate-100 shadow-sm">
-                  <p className="text-sm font-bold text-slate-700">All orders packed!</p>
-                  <p className="text-xs text-slate-400 mt-1">Waiting for incoming dispatches...</p>
-                  <button
-                    type="button"
-                    onClick={() => loadOrders(true)}
-                    disabled={refreshing}
-                    className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 bg-blue-50 text-blue-600 text-xs font-bold rounded-xl border border-blue-200 active:scale-95 transition cursor-pointer disabled:opacity-50"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-                    <span>Refresh Orders</span>
-                  </button>
+                  {hasSearchOrFilter ? (
+                    <>
+                      <p className="text-sm font-bold text-slate-700">No matching orders</p>
+                      <p className="text-xs text-slate-400 mt-1">
+                        Try a different order ID, filter, product, or customer name.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSearchQuery('');
+                          setFilterOption('all');
+                        }}
+                        className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 bg-slate-100 text-slate-700 text-xs font-bold rounded-xl border border-slate-200 active:scale-95 transition cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                        <span>Clear Filters</span>
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <p className="text-sm font-bold text-slate-700">All orders packed!</p>
+                      <p className="text-xs text-slate-400 mt-1">Waiting for incoming dispatches...</p>
+                      <button
+                        type="button"
+                        onClick={() => loadOrders(true)}
+                        disabled={refreshing}
+                        className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 bg-blue-50 text-blue-600 text-xs font-bold rounded-xl border border-blue-200 active:scale-95 transition cursor-pointer disabled:opacity-50"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+                        <span>Refresh Orders</span>
+                      </button>
+                    </>
+                  )}
                 </div>
               ) : (
-                toPackOrders.map((order) => {
+                filteredToPackOrders.map((order) => {
                   const items = getDisplayItems(order);
                   const tags = getOrderTags(order, items);
                   const paid = isPaidOnline(order);
@@ -722,24 +834,46 @@ export const OrdersListPage: React.FC<OrdersListPageProps> = ({ defaultTab }) =>
                 </div>
               )}
 
-              {onTheWayOrders.length === 0 ? (
+              {filteredOnTheWayOrders.length === 0 ? (
                 <div className="bg-white rounded-none border border-slate-200 p-12 text-center space-y-2.5">
                   <div className="w-11 h-11 rounded-full bg-slate-100 border border-slate-200 flex items-center justify-center mx-auto text-slate-500">
-                    <Truck className="w-5 h-5" />
+                    {hasSearchOrFilter ? (
+                      <Search className="w-5 h-5" />
+                    ) : (
+                      <Truck className="w-5 h-5" />
+                    )}
                   </div>
                   <h3 className="text-base font-semibold text-[#111111]">
-                    No Orders In Transit
+                    {hasSearchOrFilter ? 'No Matching Orders In Transit' : 'No Orders In Transit'}
                   </h3>
                   <p className="text-xs sm:text-sm text-slate-500 max-w-md mx-auto">
-                    Orders being packed, staged, or shipped will appear here grouped by day.
+                    {hasSearchOrFilter
+                      ? 'Try a different order ID, filter, rider, or location.'
+                      : 'Only orders assigned to a rider, picked up, and out for delivery will appear here.'}
                   </p>
+                  {hasSearchOrFilter && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSearchQuery('');
+                        setFilterOption('all');
+                      }}
+                      className="mt-2 inline-flex items-center gap-1.5 px-4 py-2 bg-slate-100 text-slate-700 text-xs font-semibold rounded-lg border border-slate-200 active:scale-95 transition cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                      <span>Clear Filters</span>
+                    </button>
+                  )}
                 </div>
               ) : (
                 <HistoryOrderList
-                  orders={onTheWayOrders}
+                  orders={filteredOnTheWayOrders}
                   statusLabel="In Transit"
                   getTimestamp={(order) =>
-                    order.shipped_at || order.packed_at || order.updated_at || order.placed_at
+                    order.delivery?.picked_up_at ||
+                    order.shipped_at ||
+                    order.updated_at ||
+                    order.placed_at
                   }
                 />
               )}
