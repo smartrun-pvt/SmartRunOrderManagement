@@ -2,7 +2,8 @@ import React from 'react';
 import { Navigate, useLocation, Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { AdminRole } from '../types';
-import { Loader2, AlertCircle, RefreshCw, LogOut, ShieldAlert, ArrowLeft } from 'lucide-react';
+import { AlertCircle, RefreshCw, LogOut, ShieldAlert, ArrowLeft } from 'lucide-react';
+import { AppSplashScreen } from './AppSplashScreen';
 
 interface ProtectedRouteProps {
   children: React.ReactNode;
@@ -14,14 +15,7 @@ export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children, allowe
   const location = useLocation();
 
   if (loading) {
-    return (
-      <div className="min-h-screen bg-[#fdfdfc] flex flex-col items-center justify-center p-4 text-[#1a1a18]">
-        <Loader2 className="w-8 h-8 text-[#1a1a18] animate-spin mb-3" />
-        <p className="font-mono-code text-xs uppercase tracking-widest text-[#1a1a18]/60">
-          Verifying warehouse authorization...
-        </p>
-      </div>
-    );
+    return <AppSplashScreen message="Checking warehouse access..." />;
   }
 
   // If user session exists but admin check encountered a network/db error

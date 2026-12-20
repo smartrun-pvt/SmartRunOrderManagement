@@ -12,8 +12,8 @@ import {
   Lock,
   Mail,
   RefreshCw,
-  ShoppingBag,
 } from 'lucide-react';
+import { SmartRunCartLogo } from '../components/SmartRunCartLogo';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -329,12 +329,12 @@ export const LoginPage: React.FC = () => {
             shouldLiftSheet ? 'scale-[0.92] lg:scale-100' : 'scale-100'
           }`}
         >
-          {/* Dark Rounded Logo Badge with Bag Icon (matches Delivered page icon) */}
+          {/* Dark Green Rounded Logo Badge with SmartRun Express Cart Logo */}
           <div
             id="brand-logo-badge"
-            className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-[#0B1120] border-[2.5px] border-white shadow-[0_8px_22px_rgba(11,17,32,0.22)] flex items-center justify-center shrink-0"
+            className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-[#0B3423] border-[2.5px] border-[#E5E7EB] shadow-[0_8px_22px_rgba(11,52,35,0.28)] flex items-center justify-center shrink-0"
           >
-            <ShoppingBag className="w-7 h-7 sm:w-8 sm:h-8 text-[#FFD100] stroke-[2] fill-none" />
+            <SmartRunCartLogo className="w-10 h-10 sm:w-11 sm:h-11" />
           </div>
 
           {/* Brand Heading with Baloo Font (no background glow) */}

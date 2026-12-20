@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider } from './context/AuthContext';
 import { NotificationProvider } from './context/NotificationContext';
@@ -6,6 +6,7 @@ import { ToastProvider } from './context/ToastContext';
 import { ProtectedRoute } from './components/ProtectedRoute';
 import { AdminLayout } from './components/AdminLayout';
 import { NewOrderAlertBanner } from './components/NewOrderAlertBanner';
+import { AppSplashScreen } from './components/AppSplashScreen';
 
 // Core Application Pages
 import { LoginPage } from './pages/LoginPage';
@@ -28,7 +29,39 @@ const AndroidBackManager: React.FC = () => {
   return null;
 };
 
+const SPLASH_SESSION_KEY = 'smartrun_splash_shown';
+
 export default function App() {
+  const [showSplash, setShowSplash] = useState<boolean>(() => {
+    try {
+      return typeof window !== 'undefined' && window.sessionStorage.getItem(SPLASH_SESSION_KEY) !== '1';
+    } catch {
+      return false;
+    }
+  });
+  const [splashFading, setSplashFading] = useState(false);
+
+  const dismissSplash = useCallback(() => {
+    try {
+      window.sessionStorage.setItem(SPLASH_SESSION_KEY, '1');
+    } catch {
+      // Ignore storage errors in restricted WebViews
+    }
+    setSplashFading(true);
+  }, []);
+
+  useEffect(() => {
+    if (!showSplash) return;
+    const fadeTimer = window.setTimeout(dismissSplash, 1150);
+    return () => window.clearTimeout(fadeTimer);
+  }, [showSplash, dismissSplash]);
+
+  useEffect(() => {
+    if (!splashFading) return;
+    const unmountTimer = window.setTimeout(() => setShowSplash(false), 320);
+    return () => window.clearTimeout(unmountTimer);
+  }, [splashFading]);
+
   return (
     <BrowserRouter>
       <AndroidBackManager />
@@ -285,6 +318,7 @@ export default function App() {
           </NotificationProvider>
         </ToastProvider>
       </AuthProvider>
+      {showSplash && <AppSplashScreen fadingOut={splashFading} onSkip={dismissSplash} />}
     </BrowserRouter>
   );
 }
