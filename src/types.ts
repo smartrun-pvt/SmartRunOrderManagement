@@ -11,12 +11,11 @@ export type OrderStatus =
 export type DeliveryStatus =
   | 'unassigned'
   | 'assigned'
-  | 'picked_up'
-  | 'out_for_delivery'
-  | 'near_destination'
+  | 'in_transit'
   | 'delivered'
-  | 'failed'
-  | 'returned';
+  | 'failed';
+
+export type AdminRole = 'warehouse' | 'admin' | 'super_admin';
 
 export interface DeliveryPartner {
   id: string;
@@ -25,11 +24,14 @@ export interface DeliveryPartner {
   vehicle_type: 'bike' | 'scooter' | 'van' | 'tempo' | 'auto';
   vehicle_number: string;
   is_active: boolean;
-  avatar_url?: string | null;
   rating: number;
-  total_completed: number;
-  current_active_orders?: number;
+  avatar_url?: string | null;
+  status?: string | null;
+  current_hub?: string | null;
   created_at?: string | null;
+  updated_at?: string | null;
+  /** Computed client-side from deliveries (status assigned/in_transit); never persisted. */
+  current_active_orders?: number;
 }
 
 export interface ProofOfDelivery {
@@ -48,10 +50,9 @@ export interface Delivery {
   delivery_partner_id?: string | null;
   delivery_partner?: DeliveryPartner | null;
   status: DeliveryStatus;
+  otp?: string | null;
   assigned_at?: string | null;
   picked_up_at?: string | null;
-  out_for_delivery_at?: string | null;
-  near_destination_at?: string | null;
   delivered_at?: string | null;
   estimated_delivery_at?: string | null;
   proof_of_delivery?: ProofOfDelivery | null;
@@ -93,6 +94,7 @@ export type RefundStatus = 'not_applicable' | 'pending' | 'completed';
 
 export interface Order {
   id: string;
+  short_id?: string | null;
   user_id?: string | null;
   status: OrderStatus;
   total_amount: number;
@@ -104,7 +106,6 @@ export interface Order {
   payment_status?: string | null;
   payment_method?: string | null;
   placed_at: string;
-  confirmed_at?: string | null;
   updated_at?: string | null;
   packed_at?: string | null;
   shipped_at?: string | null;
@@ -153,12 +154,12 @@ export interface Product {
 
 export interface AdminUser {
   user_id: string;
-  role?: string | null;
+  role: AdminRole;
   created_at?: string | null;
 }
 
 export type AdminCheck =
-  | { kind: 'admin' }
+  | { kind: 'admin'; role: AdminRole }
   | { kind: 'not_admin' }
   | { kind: 'error'; message: string };
 
@@ -166,6 +167,7 @@ export interface AuthState {
   user: any | null;
   email: string | null;
   isAdmin: boolean;
+  role: AdminRole | null;
   adminCheck: AdminCheck | null;
   verificationError: string | null;
   loading: boolean;
@@ -196,8 +198,8 @@ export interface OrderDashboardStats {
   failedDeliveries: number;
   totalRevenue: number;
   todayRevenue: number;
-  avgPackingDelayMinutes: number;
-  avgDeliveryMinutes: number;
+  avgPackingDelayMinutes: number | null;
+  avgDeliveryMinutes: number | null;
   runningLateOrders: number;
   statusBreakdown: {
     status: OrderStatus;

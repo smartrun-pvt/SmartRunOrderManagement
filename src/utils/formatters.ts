@@ -167,7 +167,7 @@ export function getStatusConfig(status: OrderStatus | string): StatusConfig {
 }
 
 export function getDeliveryStatusConfig(status: DeliveryStatus | string): StatusConfig {
-  const norm = (status || '').toLowerCase() as DeliveryStatus;
+  const norm = (status || '').toLowerCase();
   switch (norm) {
     case 'unassigned':
       return {
@@ -187,32 +187,17 @@ export function getDeliveryStatusConfig(status: DeliveryStatus | string): Status
         border: 'border-cyan-300',
         dotBg: 'bg-cyan-500',
       };
+    case 'in_transit':
     case 'picked_up':
-      return {
-        label: 'Picked Up',
-        customerLabel: 'Order picked up',
-        bg: 'bg-sky-50',
-        text: 'text-sky-800',
-        border: 'border-sky-300',
-        dotBg: 'bg-sky-500',
-      };
     case 'out_for_delivery':
+    case 'near_destination':
       return {
-        label: 'Out for Delivery',
+        label: 'In Transit',
         customerLabel: 'Your order is on the way',
         bg: 'bg-blue-50',
         text: 'text-blue-800',
         border: 'border-blue-300',
         dotBg: 'bg-blue-500',
-      };
-    case 'near_destination':
-      return {
-        label: 'Near Destination',
-        customerLabel: 'Your delivery partner is nearby',
-        bg: 'bg-amber-50',
-        text: 'text-amber-900',
-        border: 'border-amber-400',
-        dotBg: 'bg-amber-500',
       };
     case 'delivered':
       return {
@@ -224,22 +209,14 @@ export function getDeliveryStatusConfig(status: DeliveryStatus | string): Status
         dotBg: 'bg-emerald-500',
       };
     case 'failed':
+    case 'returned':
       return {
-        label: 'Delivery Attempt Failed',
+        label: 'Delivery Failed',
         customerLabel: 'Delivery attempt failed - Rescheduling',
         bg: 'bg-rose-50',
         text: 'text-rose-800',
         border: 'border-rose-300',
         dotBg: 'bg-rose-500',
-      };
-    case 'returned':
-      return {
-        label: 'Returned to Warehouse',
-        customerLabel: 'Returned to store',
-        bg: 'bg-slate-100',
-        text: 'text-slate-800',
-        border: 'border-slate-300',
-        dotBg: 'bg-slate-600',
       };
     default:
       return {

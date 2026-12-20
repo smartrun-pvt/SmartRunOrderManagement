@@ -4,7 +4,10 @@ import { Order } from '../types';
 import { fetchOrdersList } from '../services/orderService';
 import { formatCurrency } from '../utils/formatters';
 import { HistoryOrderList, HistoryOrderListSkeleton } from '../components/HistoryOrderList';
-import { Sparkles, Search, RefreshCw } from 'lucide-react';
+import { OfflineBanner } from '../components/OfflineBanner';
+import { useToast } from '../context/ToastContext';
+import { formatErrorMessage } from '../utils/orderHelpers';
+import { Sparkles, Search, RefreshCw, AlertCircle } from 'lucide-react';
 
 export interface DeliveredOrdersPageProps {
   searchQuery?: string;
@@ -17,9 +20,12 @@ export const DeliveredOrdersPage: React.FC<DeliveredOrdersPageProps> = ({
   hideToolbar = false,
   onSummaryChange,
 }) => {
+  const { showToast } = useToast();
   const [orders, setOrders] = useState<Order[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [fromCache, setFromCache] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [internalSearchQuery, setInternalSearchQuery] = useState('');
   const searchQuery = externalSearchQuery !== undefined ? externalSearchQuery : internalSearchQuery;
   const setSearchQuery = setInternalSearchQuery;
@@ -38,21 +44,25 @@ export const DeliveredOrdersPage: React.FC<DeliveredOrdersPageProps> = ({
     const reqId = ++seqRef.current;
     if (!isSilent) setLoading(true);
     else setRefreshing(true);
+    setError(null);
 
     try {
       const res = await fetchOrdersList({ status: 'delivered', pageSize: 150 });
       if (!mountedRef.current || reqId !== seqRef.current) return;
       setOrders(res.orders);
+      setFromCache(res.fromCache);
     } catch (err) {
       if (!mountedRef.current || reqId !== seqRef.current) return;
-      console.error('Failed to load delivered orders:', err);
+      const msg = formatErrorMessage(err, 'Failed to load delivered orders');
+      setError(msg);
+      if (!isSilent) showToast(msg, 'error');
     } finally {
       if (mountedRef.current && reqId === seqRef.current) {
         setLoading(false);
         setRefreshing(false);
       }
     }
-  }, []);
+  }, [showToast]);
 
   useEffect(() => {
     loadDeliveredOrders();
@@ -119,6 +129,20 @@ export const DeliveredOrdersPage: React.FC<DeliveredOrdersPageProps> = ({
 
   return (
     <div className="space-y-4">
+      <OfflineBanner visible={fromCache} />
+      {error && (
+        <div className="p-3.5 bg-rose-50 border border-rose-200 rounded-xl text-xs sm:text-sm text-rose-800 flex items-start gap-2">
+          <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+          <span className="flex-1">{error}</span>
+          <button
+            type="button"
+            onClick={() => loadDeliveredOrders(false)}
+            className="text-xs font-semibold underline cursor-pointer"
+          >
+            Retry
+          </button>
+        </div>
+      )}
       {/* Standalone Search Toolbar (hidden when rendered inside unified History navbar) */}
       {!hideToolbar && (
         <div className="bg-white rounded-xl border border-slate-200 p-2.5 sm:p-3 shadow-2xs flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5">

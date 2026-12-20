@@ -1,5 +1,7 @@
 import React, { useState } from 'react';
 import { X, AlertTriangle, RotateCcw, Calendar, RefreshCcw } from 'lucide-react';
+import { useToast } from '../context/ToastContext';
+import { formatErrorMessage } from '../utils/orderHelpers';
 
 interface FailedDeliveryModalProps {
   isOpen: boolean;
@@ -14,6 +16,7 @@ export const FailedDeliveryModal: React.FC<FailedDeliveryModalProps> = ({
   onClose,
   onSubmit,
 }) => {
+  const { showToast } = useToast();
   const [reason, setReason] = useState('Customer unavailable / phone unreachable');
   const [action, setAction] = useState<'reschedule' | 'return_to_store' | 'refund'>('reschedule');
   const [notes, setNotes] = useState('');
@@ -27,8 +30,8 @@ export const FailedDeliveryModal: React.FC<FailedDeliveryModalProps> = ({
     try {
       await onSubmit(reason, action, notes);
       onClose();
-    } catch (err: any) {
-      alert(err.message || 'Failed to record delivery issue');
+    } catch (err) {
+      showToast(formatErrorMessage(err, 'Failed to record delivery issue'), 'error');
     } finally {
       setIsSubmitting(false);
     }

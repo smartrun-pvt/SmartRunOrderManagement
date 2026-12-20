@@ -1,5 +1,6 @@
 import { supabase } from '../lib/supabaseClient';
 import { withSkewRetry } from '../utils/supabaseHelper';
+import { formatErrorMessage, sanitizeSearchTerm } from '../utils/orderHelpers';
 import { Product } from '../types';
 
 /**
@@ -7,29 +8,23 @@ import { Product } from '../types';
  */
 
 export async function fetchLowStockProducts(threshold = 20): Promise<Product[]> {
-  try {
-    const { data, error } = await withSkewRetry(
-      () =>
-        supabase
-          .from('products')
-          .select('id, name, brand, category, subcategory, price, mrp, stock_quantity, in_stock, image_urls, unit')
-          .or(`stock_quantity.lte.${threshold},in_stock.eq.false`)
-          .order('stock_quantity', { ascending: true })
-          .limit(20),
-      3,
-      600
-    );
+  const { data, error } = await withSkewRetry(
+    () =>
+      supabase
+        .from('products')
+        .select('id, name, brand, category, subcategory, price, mrp, stock_quantity, in_stock, image_urls, unit')
+        .or(`stock_quantity.lte.${threshold},in_stock.eq.false`)
+        .order('stock_quantity', { ascending: true })
+        .limit(20),
+    3,
+    600
+  );
 
-    if (error) {
-      console.warn('[productService] Error querying low stock products:', error);
-      return [];
-    }
-
-    return (data || []) as Product[];
-  } catch (err) {
-    console.warn('[productService] fetchLowStockProducts exception:', err);
-    return [];
+  if (error) {
+    throw new Error(formatErrorMessage(error, 'Failed to load low-stock products'));
   }
+
+  return (data || []) as Product[];
 }
 
 export async function fetchProductsList(
@@ -38,35 +33,38 @@ export async function fetchProductsList(
   page = 1,
   pageSize = 25
 ): Promise<{ products: Product[]; totalCount: number }> {
-  try {
-    let query = supabase
-      .from('products')
-      .select('id, name, brand, category, subcategory, price, mrp, stock_quantity, in_stock, image_urls, unit, rating_avg', {
+  let query = supabase
+    .from('products')
+    .select(
+      'id, name, brand, category, subcategory, price, mrp, stock_quantity, in_stock, image_urls, unit, rating_avg',
+      {
         count: 'exact',
-      });
+      }
+    );
 
-    if (search.trim()) {
-      query = query.or(`name.ilike.%${search.trim()}%,brand.ilike.%${search.trim()}%,category.ilike.%${search.trim()}%`);
-    }
-
-    if (category !== 'all') {
-      query = query.eq('category', category);
-    }
-
-    const from = (page - 1) * pageSize;
-    const to = from + pageSize - 1;
-    query = query.range(from, to).order('stock_quantity', { ascending: true });
-
-    const { data, count, error } = await withSkewRetry(() => query, 3, 600);
-
-    if (error) throw error;
-
-    return {
-      products: (data || []) as Product[],
-      totalCount: count || 0,
-    };
-  } catch (err: any) {
-    console.error('[productService] fetchProductsList error:', err);
-    return { products: [], totalCount: 0 };
+  const term = sanitizeSearchTerm(search);
+  if (term) {
+    query = query.or(
+      `name.ilike.%${term}%,brand.ilike.%${term}%,category.ilike.%${term}%`
+    );
   }
+
+  if (category !== 'all') {
+    query = query.eq('category', category);
+  }
+
+  const from = (page - 1) * pageSize;
+  const to = from + pageSize - 1;
+  query = query.range(from, to).order('stock_quantity', { ascending: true });
+
+  const { data, count, error } = await withSkewRetry(() => query, 3, 600);
+
+  if (error) {
+    throw new Error(formatErrorMessage(error, 'Failed to load products'));
+  }
+
+  return {
+    products: (data || []) as Product[],
+    totalCount: count || 0,
+  };
 }

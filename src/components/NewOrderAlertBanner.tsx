@@ -1,8 +1,11 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useNotifications } from '../context/NotificationContext';
+import { useAuth } from '../context/AuthContext';
+import { useToast } from '../context/ToastContext';
 import { updateOrderStatus, cancelOrderRPC } from '../services/orderService';
 import { formatCurrency, formatShortId } from '../utils/formatters';
+import { formatErrorMessage } from '../utils/orderHelpers';
 import {
   BellRing,
   VolumeX,
@@ -16,9 +19,12 @@ import {
 } from 'lucide-react';
 
 export const NewOrderAlertBanner: React.FC = () => {
-  const { activeAlert, dismissAlert, settings } = useNotifications();
+  const { activeAlert, dismissAlert } = useNotifications();
+  const { canManageAdminActions } = useAuth();
+  const { showToast } = useToast();
   const navigate = useNavigate();
   const [loadingAction, setLoadingAction] = useState<'accept' | 'cancel' | null>(null);
+  const [confirmingCancel, setConfirmingCancel] = useState(false);
 
   if (!activeAlert) return null;
 
@@ -32,10 +38,13 @@ export const NewOrderAlertBanner: React.FC = () => {
     if (!activeAlert?.id) return;
     setLoadingAction('accept');
     try {
-      await updateOrderStatus(activeAlert.id, 'packing');
+      await updateOrderStatus(activeAlert.id, 'packing', {
+        currentStatus: activeAlert.status || 'pending',
+      });
+      showToast(`Order #${formatShortId(activeAlert.id)} accepted for packing.`, 'success');
       dismissAlert();
-    } catch (err: any) {
-      alert(err.message || 'Failed to accept order');
+    } catch (err) {
+      showToast(formatErrorMessage(err, 'Failed to accept order'), 'error');
     } finally {
       setLoadingAction(null);
     }
@@ -43,17 +52,14 @@ export const NewOrderAlertBanner: React.FC = () => {
 
   const handleQuickCancel = async () => {
     if (!activeAlert?.id) return;
-    const confirmCancel = window.confirm(
-      `Are you sure you want to cancel order #${formatShortId(activeAlert.id)}?`
-    );
-    if (!confirmCancel) return;
-
     setLoadingAction('cancel');
     try {
       await cancelOrderRPC(activeAlert.id, 'Cancelled from alert banner');
+      showToast(`Order #${formatShortId(activeAlert.id)} cancelled.`, 'success');
+      setConfirmingCancel(false);
       dismissAlert();
-    } catch (err: any) {
-      alert(err.message || 'Failed to cancel order');
+    } catch (err) {
+      showToast(formatErrorMessage(err, 'Failed to cancel order'), 'error');
     } finally {
       setLoadingAction(null);
     }
@@ -130,30 +136,45 @@ export const NewOrderAlertBanner: React.FC = () => {
 
         {/* Primary Action Buttons: Accept, Cancel, Open, Mute */}
         <div className="space-y-2">
-          <div className="grid grid-cols-2 gap-2">
+          <div className={canManageAdminActions ? 'grid grid-cols-2 gap-2' : 'block'}>
             {/* Direct Accept Button */}
             <button
               id="btn-alert-accept"
               type="button"
               disabled={loadingAction !== null}
               onClick={handleQuickAccept}
-              className="py-2.5 px-3 bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white font-bold text-xs sm:text-sm rounded-xl shadow-xs transition flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+              className="w-full py-2.5 px-3 bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white font-bold text-xs sm:text-sm rounded-xl shadow-xs transition flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
               <CheckCircle2 className="w-4 h-4 stroke-[2.5]" />
               <span>{loadingAction === 'accept' ? 'Accepting...' : 'Accept & Pack'}</span>
             </button>
 
-            {/* Direct Cancel Button */}
-            <button
-              id="btn-alert-cancel"
-              type="button"
-              disabled={loadingAction !== null}
-              onClick={handleQuickCancel}
-              className="py-2.5 px-3 bg-rose-50 hover:bg-rose-100 active:scale-95 text-rose-700 border border-rose-200 font-bold text-xs sm:text-sm rounded-xl transition flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
-            >
-              <Ban className="w-4 h-4" />
-              <span>{loadingAction === 'cancel' ? 'Cancelling...' : 'Cancel Order'}</span>
-            </button>
+            {/* Direct Cancel Button (admin / super_admin only) */}
+            {canManageAdminActions && !confirmingCancel && (
+              <button
+                id="btn-alert-cancel"
+                type="button"
+                disabled={loadingAction !== null}
+                onClick={() => setConfirmingCancel(true)}
+                className="py-2.5 px-3 bg-rose-50 hover:bg-rose-100 active:scale-95 text-rose-700 border border-rose-200 font-bold text-xs sm:text-sm rounded-xl transition flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <Ban className="w-4 h-4" />
+                <span>Cancel Order</span>
+              </button>
+            )}
+
+            {canManageAdminActions && confirmingCancel && (
+              <button
+                id="btn-alert-cancel-confirm"
+                type="button"
+                disabled={loadingAction !== null}
+                onClick={handleQuickCancel}
+                className="py-2.5 px-3 bg-rose-600 hover:bg-rose-700 active:scale-95 text-white font-bold text-xs sm:text-sm rounded-xl transition flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <Ban className="w-4 h-4" />
+                <span>{loadingAction === 'cancel' ? 'Cancelling...' : 'Confirm Cancel'}</span>
+              </button>
+            )}
           </div>
 
           <div className="flex items-center gap-2">

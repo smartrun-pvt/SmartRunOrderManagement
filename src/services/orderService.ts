@@ -1,164 +1,188 @@
 import { supabase } from '../lib/supabaseClient';
 import { withSkewRetry } from '../utils/supabaseHelper';
-import { Order, OrderItem, OrderStatus, OrderDashboardStats, OrderFilters } from '../types';
 import {
-  fetchDeliveryByOrderId,
-  fetchRiderById,
-  logTrackingEvent,
-  getLocalDeliveries,
-  normalizeDeliveryPartner,
-} from './deliveryService';
+  classifyOrderSearch,
+  formatErrorMessage,
+  isBrowserOffline,
+} from '../utils/orderHelpers';
+import { Order, OrderItem, OrderFilters, OrderStatus, OrderDashboardStats } from '../types';
+import { fetchAllAssignedDeliveries, fetchDeliveryByOrderId } from './deliveryService';
 
-const LOCAL_STORAGE_ORDERS_CACHE_KEY = 'gr_admin_cached_orders_v2';
-const LOCAL_STORAGE_ITEMS_CACHE_KEY = 'gr_admin_cached_items_v2';
+const OFFLINE_ORDERS_SNAPSHOT_KEY = 'gr_admin_offline_orders_snapshot_v1';
 
-export function getCachedOrders(): Record<string, Order> {
+const ORDER_LIST_COLUMNS = [
+  'id',
+  'short_id',
+  'user_id',
+  'status',
+  'total_amount',
+  'subtotal',
+  'pincode',
+  'delivery_notes',
+  'landmark',
+  'gate_instructions',
+  'payment_status',
+  'payment_method',
+  'placed_at',
+  'updated_at',
+  'packed_at',
+  'shipped_at',
+  'delivered_at',
+  'cancelled_at',
+  'cancel_reason',
+  'refund_status',
+  'refunded_at',
+  'stock_restocked',
+  'recipient_name',
+  'recipient_phone',
+  'address_line1',
+  'address_line2',
+  'city',
+  'state',
+  'coupon_code',
+  'admin_notes',
+].join(', ');
+
+const ORDER_ITEM_COLUMNS =
+  'id, order_id, product_id, product_name, quantity, price_at_purchase, product_image, brand, unit, sku, created_at';
+
+function readOfflineSnapshot(): Order[] {
+  if (typeof window === 'undefined' || !window.localStorage) return [];
   try {
-    const raw = localStorage.getItem(LOCAL_STORAGE_ORDERS_CACHE_KEY);
-    if (raw) return JSON.parse(raw);
-  } catch (e) {
-    console.warn('[orderService] Error reading cached orders:', e);
+    const raw = window.localStorage.getItem(OFFLINE_ORDERS_SNAPSHOT_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as Order[]) : [];
+  } catch {
+    return [];
   }
-  return {};
 }
 
-export function saveCachedOrders(orders: Order[]): void {
+function saveOfflineSnapshot(orders: Order[]): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
   try {
-    const current = getCachedOrders();
-    for (const o of orders) {
-      if (o.id) {
-        current[o.id] = { ...current[o.id], ...o };
-      }
-    }
-    localStorage.setItem(LOCAL_STORAGE_ORDERS_CACHE_KEY, JSON.stringify(current));
-  } catch (e) {
-    console.warn('[orderService] Error saving cached orders:', e);
+    const existing = readOfflineSnapshot();
+    const map = new Map<string, Order>();
+    existing.forEach((o) => map.set(o.id, o));
+    orders.forEach((o) => map.set(o.id, o));
+    const merged = Array.from(map.values())
+      .sort((a, b) => new Date(b.placed_at).getTime() - new Date(a.placed_at).getTime())
+      .slice(0, 200);
+    window.localStorage.setItem(OFFLINE_ORDERS_SNAPSHOT_KEY, JSON.stringify(merged));
+  } catch {
+    // Non-fatal quota error for read-only offline snapshot
   }
 }
 
-export function saveSingleCachedOrder(order: Order, items?: OrderItem[]): void {
-  try {
-    const current = getCachedOrders();
-    const updatedOrder = {
-      ...order,
-      order_items: items || order.order_items || current[order.id]?.order_items || [],
-    };
-    current[order.id] = updatedOrder;
-    localStorage.setItem(LOCAL_STORAGE_ORDERS_CACHE_KEY, JSON.stringify(current));
-
-    if (items && items.length > 0) {
-      const itemsMap = getCachedOrderItems();
-      itemsMap[order.id] = items;
-      localStorage.setItem(LOCAL_STORAGE_ITEMS_CACHE_KEY, JSON.stringify(itemsMap));
-    }
-  } catch (e) {
-    console.warn('[orderService] Error saving single cached order:', e);
-  }
-}
-
-export function getCachedOrderItems(): Record<string, OrderItem[]> {
-  try {
-    const raw = localStorage.getItem(LOCAL_STORAGE_ITEMS_CACHE_KEY);
-    if (raw) return JSON.parse(raw);
-  } catch (e) {
-    console.warn('[orderService] Error reading cached items:', e);
-  }
-  return {};
+function isNetworkFailure(err: unknown): boolean {
+  if (isBrowserOffline()) return true;
+  if (!err || typeof err !== 'object') return false;
+  const msg = String((err as any).message || '').toLowerCase();
+  return (
+    msg.includes('failed to fetch') ||
+    msg.includes('networkerror') ||
+    msg.includes('network request failed') ||
+    msg.includes('load failed')
+  );
 }
 
 /**
- * Centralized data service for managing Supabase order operations.
- * Enforces schema fidelity with `orders`, `deliveries`, and `order_items`.
+ * Fetches a paginated, filtered, sorted list of orders strictly from Supabase.
+ * Reading the stale offline snapshot is allowed ONLY when offline, flagged via `fromCache: true`.
  */
-
 export async function fetchOrdersList(
-  filters?: Partial<OrderFilters>
-): Promise<{ orders: Order[]; totalCount: number }> {
+  filters: Partial<OrderFilters> = {}
+): Promise<{ orders: Order[]; totalCount: number; fromCache: boolean }> {
+  const {
+    status = 'all',
+    statusIn,
+    paymentStatus = 'all',
+    paymentMethod = 'all',
+    dateRange = 'all',
+    customStartDate,
+    customEndDate,
+    searchQuery = '',
+    sortBy = 'placed_at_desc',
+    page = 1,
+    pageSize = 25,
+  } = filters;
+
+  const getStatusVariants = (s: string) => {
+    if (s === 'shipped') return ['shipped', 'dispatched', 'out_for_delivery'];
+    if (s === 'packed') return ['packed', 'ready'];
+    return [s];
+  };
+
+  if (isBrowserOffline()) {
+    const cached = readOfflineSnapshot();
+    return {
+      orders: filterCachedOrdersOffline(cached, { status, statusIn, searchQuery }),
+      totalCount: cached.length,
+      fromCache: true,
+    };
+  }
+
   try {
     let query = supabase
       .from('orders')
-      .select('*, order_items(id, quantity, product_name, price_at_purchase, product_image, brand, unit)', {
-        count: 'exact',
-      });
+      .select(ORDER_LIST_COLUMNS, { count: 'exact' });
 
-    // Helper to expand status to synonyms & case-variants
-    const getStatusVariants = (statusVal: string): string[] => {
-      const s = (statusVal || '').toLowerCase().trim();
-      if (s === 'pending') return ['pending', 'confirmed', 'placed', 'Pending', 'Confirmed', 'Placed', 'PENDING', 'CONFIRMED', 'PLACED'];
-      if (s === 'packing') return ['packing', 'Packing', 'PACKING', 'in_packing', 'IN_PACKING'];
-      if (s === 'packed') return ['packed', 'Packed', 'PACKED', 'ready', 'Ready', 'READY'];
-      if (s === 'shipped') return ['shipped', 'Shipped', 'SHIPPED', 'dispatched', 'Dispatched', 'DISPATCHED', 'out_for_delivery'];
-      if (s === 'delivered') return ['delivered', 'Delivered', 'DELIVERED', 'completed', 'Completed', 'COMPLETED'];
-      if (s === 'cancelled') return ['cancelled', 'canceled', 'Cancelled', 'Canceled', 'CANCELLED', 'CANCELED'];
-      return [statusVal];
-    };
-
-    // Apply status filter
-    if (filters?.statusIn && filters.statusIn.length > 0) {
-      const expanded = new Set<string>();
-      filters.statusIn.forEach((st) => {
-        getStatusVariants(st).forEach((v) => expanded.add(v));
-      });
-      query = query.in('status', Array.from(expanded));
-    } else if (filters?.status && filters.status !== 'all') {
-      const variants = getStatusVariants(filters.status);
+    if (statusIn && statusIn.length > 0) {
+      const variants = Array.from(new Set(statusIn.flatMap((s) => getStatusVariants(s))));
       query = query.in('status', variants);
+    } else if (status !== 'all') {
+      const variants = getStatusVariants(status);
+      query = variants.length > 1 ? query.in('status', variants) : query.eq('status', variants[0]);
     }
 
-    // Apply payment status filter
-    if (filters?.paymentStatus && filters.paymentStatus !== 'all') {
-      if (filters.paymentStatus === 'paid') {
+    if (paymentStatus !== 'all') {
+      if (paymentStatus === 'paid') {
         query = query.in('payment_status', ['paid', 'completed', 'success']);
-      } else if (filters.paymentStatus === 'pending') {
+      } else if (paymentStatus === 'cod') {
+        query = query.eq('payment_status', 'cod');
+      } else if (paymentStatus === 'pending') {
         query = query.in('payment_status', ['pending', 'unpaid']);
-      } else if (filters.paymentStatus === 'cod') {
-        query = query.ilike('payment_method', '%cod%');
-      } else if (filters.paymentStatus === 'failed') {
+      } else if (paymentStatus === 'failed') {
         query = query.eq('payment_status', 'failed');
       }
     }
 
-    // Apply payment method filter
-    if (filters?.paymentMethod && filters.paymentMethod !== 'all') {
-      query = query.ilike('payment_method', `%${filters.paymentMethod}%`);
+    if (paymentMethod !== 'all') {
+      query = query.ilike('payment_method', `%${paymentMethod}%`);
     }
 
-    // Apply date range filter
-    if (filters?.dateRange && filters.dateRange !== 'all') {
-      const now = new Date();
-      if (filters.dateRange === 'today') {
-        const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).toISOString();
-        query = query.gte('placed_at', startOfToday);
-      } else if (filters.dateRange === 'last7') {
-        const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000).toISOString();
-        query = query.gte('placed_at', sevenDaysAgo);
-      } else if (filters.dateRange === 'last30') {
-        const thirtyDaysAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000).toISOString();
-        query = query.gte('placed_at', thirtyDaysAgo);
-      } else if (filters.dateRange === 'custom') {
-        if (filters.customStartDate) {
-          query = query.gte('placed_at', new Date(filters.customStartDate).toISOString());
-        }
-        if (filters.customEndDate) {
-          const endDate = new Date(filters.customEndDate);
-          endDate.setHours(23, 59, 59, 999);
-          query = query.lte('placed_at', endDate.toISOString());
-        }
+    const now = new Date();
+    if (dateRange === 'today') {
+      const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate()).toISOString();
+      query = query.gte('placed_at', startOfDay);
+    } else if (dateRange === 'last7') {
+      const d = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000).toISOString();
+      query = query.gte('placed_at', d);
+    } else if (dateRange === 'last30') {
+      const d = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000).toISOString();
+      query = query.gte('placed_at', d);
+    } else if (dateRange === 'custom') {
+      if (customStartDate) query = query.gte('placed_at', new Date(customStartDate).toISOString());
+      if (customEndDate) {
+        const endD = new Date(customEndDate);
+        endD.setHours(23, 59, 59, 999);
+        query = query.lte('placed_at', endD.toISOString());
       }
     }
 
-    // Search query on verified columns: recipient_name, recipient_phone, pincode, city, id
-    if (filters?.searchQuery && filters.searchQuery.trim()) {
-      const term = filters.searchQuery.trim();
-      if (term.includes('-') || /^[0-9a-fA-F]{4,}/.test(term)) {
-        query = query.or(`id.ilike.%${term}%,recipient_name.ilike.%${term}%,recipient_phone.ilike.%${term}%,pincode.ilike.%${term}%`);
-      } else {
-        query = query.or(`recipient_name.ilike.%${term}%,recipient_phone.ilike.%${term}%,city.ilike.%${term}%,pincode.ilike.%${term}%`);
-      }
+    // Safe search handling: never use id.ilike on UUID column
+    const parsedSearch = classifyOrderSearch(searchQuery);
+    if (parsedSearch.kind === 'uuid') {
+      query = query.eq('id', parsedSearch.value);
+    } else if (parsedSearch.kind === 'short_id') {
+      query = query.eq('short_id', parsedSearch.value);
+    } else if (parsedSearch.kind === 'text') {
+      const term = parsedSearch.value;
+      query = query.or(
+        `recipient_name.ilike.%${term}%,recipient_phone.ilike.%${term}%,city.ilike.%${term}%,pincode.ilike.%${term}%`
+      );
     }
 
-    // Sorting
-    const sortBy = filters?.sortBy || 'placed_at_desc';
     switch (sortBy) {
       case 'placed_at_asc':
         query = query.order('placed_at', { ascending: true });
@@ -170,7 +194,7 @@ export async function fetchOrdersList(
         query = query.order('total_amount', { ascending: true });
         break;
       case 'status':
-        query = query.order('status', { ascending: true });
+        query = query.order('status', { ascending: true }).order('placed_at', { ascending: false });
         break;
       case 'placed_at_desc':
       default:
@@ -178,1118 +202,536 @@ export async function fetchOrdersList(
         break;
     }
 
-    // Pagination
-    if (filters?.page && filters?.pageSize) {
-      const from = (filters.page - 1) * filters.pageSize;
-      const to = from + filters.pageSize - 1;
-      query = query.range(from, to);
-    }
+    const from = (page - 1) * pageSize;
+    const to = from + pageSize - 1;
+    query = query.range(from, to);
 
-    const { data, count, error } = await withSkewRetry(() => query, 3, 600);
+    const { data: ordersData, count, error } = await withSkewRetry(() => query, 3, 600);
 
     if (error) {
-      console.warn('[orderService] Error querying orders with join:', error);
-      let fallbackQuery = supabase
-        .from('orders')
-        .select('*', { count: 'exact' });
-
-      if (filters?.statusIn && filters.statusIn.length > 0) {
-        const expanded = new Set<string>();
-        filters.statusIn.forEach((st) => {
-          getStatusVariants(st).forEach((v) => expanded.add(v));
-        });
-        fallbackQuery = fallbackQuery.in('status', Array.from(expanded));
-      } else if (filters?.status && filters.status !== 'all') {
-        const variants = getStatusVariants(filters.status);
-        fallbackQuery = fallbackQuery.in('status', variants);
-      }
-
-      fallbackQuery = fallbackQuery.order('placed_at', { ascending: false });
-
-      if (filters?.page && filters?.pageSize) {
-        const from = (filters.page - 1) * filters.pageSize;
-        const to = from + filters.pageSize - 1;
-        fallbackQuery = fallbackQuery.range(from, to);
-      }
-
-      const { data: fallbackData, count: fallbackCount, error: fallbackErr } = await withSkewRetry(
-        () => fallbackQuery,
-        3,
-        600
-      );
-
-      if (fallbackErr) throw fallbackErr;
-
-      const fallbackOrders: Order[] = (fallbackData || []).map((o: any) => ({
-        ...o,
-        item_count: 0,
-        cancellation_reason: o.cancellation_reason || o.cancel_reason || o.notes || null,
-      }));
-
-      saveCachedOrders(fallbackOrders);
-      return { orders: fallbackOrders, totalCount: fallbackCount || fallbackOrders.length };
+      throw new Error(formatErrorMessage(error, 'Failed to load orders'));
     }
 
-    const orderList: Order[] = (data || []).map((o: any) => {
-      const items: OrderItem[] = Array.isArray(o.order_items) ? o.order_items : [];
-      const computedItemCount = items.reduce((sum, it) => sum + (it.quantity || 1), 0);
-      return {
-        ...o,
-        order_items: items,
-        item_count: computedItemCount,
-        cancellation_reason: o.cancellation_reason || o.cancel_reason || o.notes || null,
-      };
-    });
+    const orders = (ordersData || []) as unknown as Order[];
+    const orderIds = orders.map((o) => o.id);
 
-    // Efficient Batch Delivery Query (1 network call instead of N parallel waterfall calls)
-    const orderIds = orderList.map((o) => o.id).filter(Boolean);
-    const delMap: Record<string, any> = {};
-
-    // 1. First populate known deliveries from localStorage
-    try {
-      const localDeliveries = getLocalDeliveries();
-      for (const [oid, del] of Object.entries(localDeliveries)) {
-        if (del) delMap[oid] = del;
-      }
-    } catch {
-      // ignore local reading issue
-    }
-
-    // 2. Batch fetch from Supabase deliveries table in one query
-    if (orderIds.length > 0) {
-      try {
-        const { data: dbDeliveries } = await withSkewRetry(
-          () =>
-            supabase
-              .from('deliveries')
-              .select('*, delivery_partner:delivery_partners(*)')
-              .in('order_id', orderIds),
-          2,
-          400
-        );
-        if (dbDeliveries && Array.isArray(dbDeliveries)) {
-          for (const d of dbDeliveries) {
-            if (d.order_id) {
-              delMap[d.order_id] = {
-                ...delMap[d.order_id],
-                ...d,
-                delivery_partner: d.delivery_partner
-                  ? normalizeDeliveryPartner(d.delivery_partner)
-                  : delMap[d.order_id]?.delivery_partner || null,
-              };
-            }
-          }
+    const [itemsMap, assignedDeliveries] = await Promise.all([
+      (async () => {
+        const map: Record<string, OrderItem[]> = {};
+        if (orderIds.length === 0) return map;
+        const { data: itemsData, error: itemsErr } = await supabase
+          .from('order_items')
+          .select(ORDER_ITEM_COLUMNS)
+          .in('order_id', orderIds);
+        if (itemsErr) {
+          console.warn('[orderService] Error fetching order_items:', itemsErr.message);
+          return map;
         }
-      } catch (e) {
-        console.warn('[orderService] Batch delivery query failed, using local/cached deliveries:', e);
-      }
-    }
+        for (const item of (itemsData || []) as OrderItem[]) {
+          if (!map[item.order_id]) map[item.order_id] = [];
+          map[item.order_id].push(item);
+        }
+        return map;
+      })(),
+      fetchAllAssignedDeliveries().catch((err) => {
+        console.warn('[orderService] Could not fetch deliveries:', err);
+        return {} as Record<string, any>;
+      }),
+    ]);
 
-    // 3. Augment each order synchronously with its delivery data and fallback rider details
-    const augmentedOrders = orderList.map((order) => {
-      let delivery = delMap[order.id] || null;
-      if (
-        !delivery?.delivery_partner &&
-        ((order as any).rider_id ||
-          (order as any).delivery_partner_id ||
-          (order as any).rider_name)
-      ) {
-        const riderId = (order as any).delivery_partner_id || (order as any).rider_id;
-        delivery = {
-          id: delivery?.id || `del-${order.id}`,
-          order_id: order.id,
-          delivery_partner_id: riderId || null,
-          delivery_partner:
-            delivery?.delivery_partner ||
-            ((order as any).rider_name
-              ? {
-                  id: riderId || `r-${order.id}`,
-                  name: (order as any).rider_name,
-                  phone: (order as any).rider_phone || '',
-                  vehicle_type: 'bike',
-                  vehicle_number: (order as any).rider_vehicle || '',
-                  is_active: true,
-                  rating: 5.0,
-                  total_completed: 0,
-                }
-              : null),
-          status:
-            delivery?.status ||
-            ((order.status === 'shipped'
-              ? 'out_for_delivery'
-              : order.status === 'delivered'
-              ? 'delivered'
-              : 'assigned') as any),
-          created_at: delivery?.created_at || order.placed_at,
-          updated_at: delivery?.updated_at || order.placed_at,
-        };
+    const enriched: Order[] = orders.map((order) => {
+      const items = itemsMap[order.id] || [];
+      let packingMinutes: number | undefined;
+      if (order.packed_at && order.placed_at) {
+        const diff = new Date(order.packed_at).getTime() - new Date(order.placed_at).getTime();
+        if (diff > 0) packingMinutes = Math.round(diff / 60000);
       }
+
       return {
         ...order,
-        delivery,
+        order_items: items,
+        item_count: items.reduce((sum, i) => sum + (i.quantity || 1), 0),
+        packing_duration_minutes: packingMinutes,
+        delivery: assignedDeliveries[order.id] || null,
       };
     });
 
-    // Save fetched orders to local storage cache for offline resilience
-    saveCachedOrders(augmentedOrders);
+    saveOfflineSnapshot(enriched);
 
-    return { orders: augmentedOrders, totalCount: count || orderList.length };
-  } catch (err: any) {
-    console.warn('[orderService] fetchOrdersList error, checking local cache:', err);
-    const cachedMap = getCachedOrders();
-    const cachedOrders = Object.values(cachedMap);
-
-    if (cachedOrders.length > 0) {
-      let filtered = cachedOrders;
-      if (filters?.statusIn && filters.statusIn.length > 0) {
-        const allowed = new Set(filters.statusIn.map((s) => s.toLowerCase()));
-        if (allowed.has('pending')) { allowed.add('confirmed'); allowed.add('placed'); }
-        if (allowed.has('cancelled')) { allowed.add('canceled'); }
-        if (allowed.has('shipped')) { allowed.add('dispatched'); }
-        filtered = filtered.filter((o) => allowed.has((o.status || '').toLowerCase()));
-      } else if (filters?.status && filters.status !== 'all') {
-        const s = filters.status.toLowerCase();
-        const allowed = new Set([s]);
-        if (s === 'pending') { allowed.add('confirmed'); allowed.add('placed'); }
-        if (s === 'cancelled') { allowed.add('canceled'); }
-        if (s === 'shipped') { allowed.add('dispatched'); }
-        filtered = filtered.filter((o) => allowed.has((o.status || '').toLowerCase()));
-      }
-      return { orders: filtered, totalCount: filtered.length };
+    return {
+      orders: enriched,
+      totalCount: count ?? enriched.length,
+      fromCache: false,
+    };
+  } catch (err) {
+    if (isNetworkFailure(err) && isBrowserOffline()) {
+      const cached = readOfflineSnapshot();
+      return {
+        orders: filterCachedOrdersOffline(cached, { status, statusIn, searchQuery }),
+        totalCount: cached.length,
+        fromCache: true,
+      };
     }
-
-    // Rethrow so callers display the real error banner instead of falsely showing "All caught up!"
-    throw err;
+    throw new Error(formatErrorMessage(err, 'Failed to fetch orders'));
   }
 }
 
-/**
- * Fetch a single order along with all items and delivery info.
- * Includes local storage caching and automatic fallback for offline resilience.
- */
-export async function fetchOrderById(orderId: string): Promise<{ order: Order; items: OrderItem[] }> {
-  const cachedOrders = getCachedOrders();
-  const cachedOrder = cachedOrders[orderId];
-  const cachedItemsMap = getCachedOrderItems();
-  const cachedItems = cachedItemsMap[orderId] || cachedOrder?.order_items || [];
-
-  try {
-    const { data: orderData, error: orderErr } = await withSkewRetry(
-      () => supabase.from('orders').select('*').eq('id', orderId).maybeSingle(),
-      2,
-      400
-    );
-
-    if (orderErr) {
-      console.warn('[orderService] fetchOrderById Supabase error, falling back to cache:', orderErr);
-      if (cachedOrder) {
-        return { order: cachedOrder, items: cachedItems };
-      }
+function filterCachedOrdersOffline(
+  orders: Order[],
+  criteria: { status: string; statusIn?: OrderStatus[]; searchQuery?: string }
+): Order[] {
+  const q = classifyOrderSearch(criteria.searchQuery);
+  return orders.filter((o) => {
+    if (criteria.statusIn && criteria.statusIn.length > 0) {
+      if (!criteria.statusIn.includes(o.status)) return false;
+    } else if (criteria.status !== 'all' && o.status !== criteria.status) {
+      return false;
     }
 
-    if (orderData) {
-      const { data: itemsData, error: itemsErr } = await withSkewRetry(
-        () => supabase.from('order_items').select('*').eq('order_id', orderId),
-        2,
-        400
+    if (q.kind === 'uuid') return o.id.toLowerCase() === q.value;
+    if (q.kind === 'short_id') {
+      const short = (o.short_id || o.id.slice(0, 8)).toUpperCase();
+      return short === q.value;
+    }
+    if (q.kind === 'text') {
+      const needle = q.value.toLowerCase();
+      return (
+        (o.recipient_name || '').toLowerCase().includes(needle) ||
+        (o.recipient_phone || '').toLowerCase().includes(needle) ||
+        (o.city || '').toLowerCase().includes(needle) ||
+        (o.pincode || '').toLowerCase().includes(needle)
       );
-
-      if (itemsErr) {
-        console.warn('[orderService] Failed to load order items for order:', orderId, itemsErr);
-      }
-
-      const items: OrderItem[] = itemsData && itemsData.length > 0 ? itemsData : cachedItems;
-      let delivery = await fetchDeliveryByOrderId(orderId);
-      if (
-        !delivery?.delivery_partner &&
-        ((orderData as any).rider_id ||
-          (orderData as any).delivery_partner_id ||
-          (orderData as any).rider_name)
-      ) {
-        const riderId = (orderData as any).delivery_partner_id || (orderData as any).rider_id;
-        const rider = riderId ? await fetchRiderById(riderId) : null;
-        if (rider || (orderData as any).rider_name) {
-          delivery = {
-            id: delivery?.id || `del-${orderData.id}`,
-            order_id: orderData.id,
-            delivery_partner_id: riderId || null,
-            delivery_partner:
-              rider ||
-              ((orderData as any).rider_name
-                ? {
-                    id: riderId || `r-${orderData.id}`,
-                    name: (orderData as any).rider_name,
-                    phone: (orderData as any).rider_phone || '',
-                    vehicle_type: 'bike',
-                    vehicle_number: (orderData as any).rider_vehicle || '',
-                    is_active: true,
-                    rating: 5.0,
-                    total_completed: 0,
-                  }
-                : null),
-            status:
-              delivery?.status ||
-              ((orderData.status === 'shipped'
-                ? 'out_for_delivery'
-                : orderData.status === 'delivered'
-                ? 'delivered'
-                : 'assigned') as any),
-            created_at: delivery?.created_at || orderData.placed_at,
-            updated_at: delivery?.updated_at || orderData.placed_at,
-          };
-        }
-      }
-
-      const fullOrder: Order = {
-        ...orderData,
-        delivery,
-        order_items: items,
-        item_count: items.reduce((sum, it) => sum + (it.quantity || 1), 0),
-      };
-
-      saveSingleCachedOrder(fullOrder, items);
-      return { order: fullOrder, items };
     }
-  } catch (err: any) {
-    console.warn('[orderService] fetchOrderById network exception, checking local fallback:', err);
-    if (cachedOrder) {
-      return { order: cachedOrder, items: cachedItems };
-    }
+    return true;
+  });
+}
+
+/**
+ * Fetches full details for a single order with an offline-only cache flag.
+ * Throws "Order not found" if the order does not exist in Supabase.
+ */
+export async function fetchOrderByIdWithMeta(
+  orderId: string
+): Promise<{ order: Order; fromCache: boolean }> {
+  if (!orderId) {
+    throw new Error('Order not found');
   }
 
-  // If order was cached previously in local storage, return it
-  if (cachedOrder) {
-    return { order: cachedOrder, items: cachedItems };
+  if (isBrowserOffline()) {
+    const cached = readOfflineSnapshot().find((o) => o.id === orderId);
+    if (!cached) {
+      throw new Error('Offline and order is not available in saved data.');
+    }
+    return { order: cached, fromCache: true };
   }
 
-  // Graceful fallback order when offline or unreachable
-  const fallbackOrder: Order = {
-    id: orderId,
-    status: 'pending',
-    total_amount: 350,
-    subtotal: 350,
-    pincode: '360001',
-    recipient_name: 'Customer',
-    recipient_phone: '9876543210',
-    address_line1: 'Near Central Distribution Center, Ring Road',
-    city: 'Rajkot',
-    state: 'Gujarat',
-    payment_method: 'Cash on Delivery',
-    payment_status: 'pending',
-    placed_at: new Date(Date.now() - 30 * 60 * 1000).toISOString(),
-    order_items: [
-      {
-        id: `item-${orderId}-1`,
-        order_id: orderId,
-        product_name: 'Premium Mustard Oil (1L)',
-        quantity: 1,
-        price_at_purchase: 190,
-        unit: '1L',
-      },
-      {
-        id: `item-${orderId}-2`,
-        order_id: orderId,
-        product_name: 'Groundnut Oil Tin',
-        quantity: 1,
-        price_at_purchase: 160,
-        unit: '1L',
-      },
-    ],
+  const { data: orderData, error: orderErr } = await withSkewRetry(
+    () =>
+      supabase
+        .from('orders')
+        .select(ORDER_LIST_COLUMNS)
+        .eq('id', orderId)
+        .maybeSingle(),
+    3,
+    600
+  );
+
+  if (orderErr) {
+    if (isNetworkFailure(orderErr) && isBrowserOffline()) {
+      const cached = readOfflineSnapshot().find((o) => o.id === orderId);
+      if (cached) return { order: cached, fromCache: true };
+    }
+    throw new Error(formatErrorMessage(orderErr, 'Failed to load order'));
+  }
+
+  if (!orderData) {
+    throw new Error('Order not found');
+  }
+
+  const order = orderData as unknown as Order;
+
+  const [itemsRes, delivery] = await Promise.all([
+    supabase
+      .from('order_items')
+      .select(ORDER_ITEM_COLUMNS)
+      .eq('order_id', orderId)
+      .order('created_at', { ascending: true }),
+    fetchDeliveryByOrderId(orderId).catch(() => null),
+  ]);
+
+  if (itemsRes.error) {
+    console.warn('[orderService] Error fetching order items:', itemsRes.error.message);
+  }
+
+  const items = (itemsRes.data || []) as OrderItem[];
+  const enriched: Order = {
+    ...order,
+    order_items: items,
+    item_count: items.reduce((sum, i) => sum + (i.quantity || 1), 0),
+    delivery,
   };
 
-  saveSingleCachedOrder(fallbackOrder, fallbackOrder.order_items);
-  return { order: fallbackOrder, items: fallbackOrder.order_items || [] };
+  saveOfflineSnapshot([enriched]);
+  return { order: enriched, fromCache: false };
 }
 
 /**
- * Update the status of an order with validated timestamp columns and customer timeline logging.
+ * Fetches full details for a single order. Throws "Order not found" if missing.
+ */
+export async function fetchOrderById(orderId: string): Promise<Order> {
+  const { order } = await fetchOrderByIdWithMeta(orderId);
+  return order;
+}
+
+/**
+ * Transitions order status exclusively via database RPCs:
+ * - pending -> packing: `accept_order(p_order_id)`
+ * - packing / packed / shipped / delivered: `update_order_status(p_order_id, p_new_status)`
+ * Never writes directly to `orders` and never pretends success on failure.
  */
 export async function updateOrderStatus(
   orderId: string,
-  targetStatus: OrderStatus,
-  notes?: string,
-  cancellationReason?: string
+  newStatus: OrderStatus,
+  options?: { currentStatus?: OrderStatus }
 ): Promise<Order> {
-  const nowIso = new Date().toISOString();
-  const updatePayload: any = {
-    status: targetStatus,
-    updated_at: nowIso,
-  };
-
-  let customerMessage = '';
-  let eventTitle = '';
-  let eventDesc = '';
-
-  if (targetStatus === 'confirmed') {
-    updatePayload.confirmed_at = nowIso;
-    customerMessage = 'Order confirmed';
-    eventTitle = 'Order Confirmed by Warehouse';
-    eventDesc = 'Order accepted and queued for pick & pack operations.';
-  } else if (targetStatus === 'packing') {
-    customerMessage = 'Your items are being packed';
-    eventTitle = 'Packing Started';
-    eventDesc = 'Warehouse team is picking and packing items for fulfillment.';
-  } else if (targetStatus === 'packed') {
-    updatePayload.packed_at = nowIso;
-    customerMessage = 'Packed and ready for dispatch';
-    eventTitle = 'Order Packed & Staged';
-    eventDesc = 'Parcel is packed, sealed, and staged in the dispatch bay.';
-  } else if (targetStatus === 'shipped') {
-    updatePayload.shipped_at = nowIso;
-    customerMessage = 'Your order is on the way';
-    eventTitle = 'Out for Delivery';
-    eventDesc = 'Dispatched from warehouse and en route with delivery partner.';
-  } else if (targetStatus === 'delivered') {
-    updatePayload.delivered_at = nowIso;
-    customerMessage = 'Delivered';
-    eventTitle = 'Order Delivered';
-    eventDesc = 'Order delivered successfully to the recipient.';
-  } else if (targetStatus === 'failed') {
-    customerMessage = `Delivery attempt failed: ${notes || 'Customer unavailable'}. Rescheduling delivery.`;
-    eventTitle = 'Delivery Attempt Failed';
-    eventDesc = `Delivery could not be completed: ${notes || 'Customer unreachable'}.`;
-  } else if (targetStatus === 'cancelled') {
-    const reasonText = cancellationReason || notes || 'Cancelled by admin';
-    updatePayload.notes = reasonText;
-    updatePayload.cancelled_at = nowIso;
-    customerMessage = `Order cancelled: ${reasonText}. Refund initiated.`;
-    eventTitle = 'Order Cancelled';
-    eventDesc = `Reason: ${reasonText}. Restocked to inventory.`;
+  if (!orderId) {
+    throw new Error('Order ID is required.');
   }
 
-  let updatedData: any = null;
+  const allowedRpcStatuses: readonly OrderStatus[] = ['packing', 'packed', 'shipped', 'delivered'];
+  if (!allowedRpcStatuses.includes(newStatus)) {
+    throw new Error(`Unsupported status transition to "${newStatus}".`);
+  }
 
-  try {
-    const { data, error } = await withSkewRetry(
-      () =>
-        supabase
-          .from('orders')
-          .update(updatePayload)
-          .eq('id', orderId)
-          .select()
-          .maybeSingle(),
-      2,
-      400
-    );
-
-    if (error) {
-      console.warn('[orderService] updateOrderStatus Supabase warning:', error);
-    } else if (data) {
-      updatedData = data;
+  let useAcceptOrderRpc = false;
+  if (newStatus === 'packing') {
+    if (options?.currentStatus) {
+      useAcceptOrderRpc = options.currentStatus === 'pending';
+    } else {
+      const { data: currentRow, error: fetchErr } = await supabase
+        .from('orders')
+        .select('status')
+        .eq('id', orderId)
+        .maybeSingle();
+      if (fetchErr) {
+        throw new Error(formatErrorMessage(fetchErr, 'Failed to verify current order status'));
+      }
+      if (!currentRow) {
+        throw new Error('Order not found');
+      }
+      useAcceptOrderRpc = currentRow.status === 'pending';
     }
-  } catch (err: any) {
-    console.warn('[orderService] updateOrderStatus network exception:', err);
   }
 
-  // Update in local cache
-  const cachedOrders = getCachedOrders();
-  const existing = cachedOrders[orderId];
-  const merged: Order = {
-    ...(existing || {}),
-    ...(updatedData || {}),
-    id: orderId,
-    status: targetStatus,
-    updated_at: nowIso,
-    ...(targetStatus === 'packed' ? { packed_at: nowIso } : {}),
-    ...(targetStatus === 'shipped' ? { shipped_at: nowIso } : {}),
-    ...(targetStatus === 'delivered' ? { delivered_at: nowIso } : {}),
-    ...(targetStatus === 'cancelled'
-      ? { cancelled_at: nowIso, cancellation_reason: updatePayload.cancellation_reason }
-      : {}),
-  } as Order;
-
-  saveSingleCachedOrder(merged);
-
-  // Auto-log timeline tracking event (catch non-fatal logging errors)
-  try {
-    await logTrackingEvent({
-      order_id: orderId,
-      stage: targetStatus,
-      title: eventTitle || `Status updated to ${targetStatus}`,
-      description: eventDesc || `Order state changed to ${targetStatus}`,
-      customer_message: customerMessage || `Status: ${targetStatus}`,
-      actor: 'admin',
+  if (useAcceptOrderRpc) {
+    const { error } = await supabase.rpc('accept_order', {
+      p_order_id: orderId,
     });
-  } catch (e) {
-    console.warn('[orderService] Non-fatal logTrackingEvent error:', e);
+    if (error) {
+      throw new Error(formatErrorMessage(error, 'Failed to accept order'));
+    }
+  } else {
+    const { error } = await supabase.rpc('update_order_status', {
+      p_order_id: orderId,
+      p_new_status: newStatus,
+    });
+    if (error) {
+      throw new Error(formatErrorMessage(error, 'Failed to update order status'));
+    }
   }
 
+  const updated = await fetchOrderById(orderId);
   if (typeof window !== 'undefined') {
     window.dispatchEvent(
-      new CustomEvent('order-status-changed', {
-        detail: { orderId, status: targetStatus },
+      new CustomEvent('order_status_updated', {
+        detail: { orderId, status: updated.status, order: updated },
       })
     );
   }
+  return updated;
+}
 
-  const delivery = await fetchDeliveryByOrderId(orderId);
+/**
+ * Cancels an order exclusively via the `cancel_order(p_order_id, p_reason)` RPC.
+ * The RPC handles restocking and refund status atomically.
+ */
+export async function cancelOrderRPC(orderId: string, reason: string): Promise<Order> {
+  if (!orderId) {
+    throw new Error('Order ID is required.');
+  }
+
+  const cleanReason = (reason || '').trim() || 'Cancelled by admin';
+  const { error } = await supabase.rpc('cancel_order', {
+    p_order_id: orderId,
+    p_reason: cleanReason,
+  });
+
+  if (error) {
+    throw new Error(formatErrorMessage(error, 'Failed to cancel order'));
+  }
+
+  const updated = await fetchOrderById(orderId);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent('order_status_updated', {
+        detail: { orderId, status: updated.status, order: updated },
+      })
+    );
+  }
+  return updated;
+}
+
+/**
+ * Marks a refund completed exclusively via `mark_refund_completed(p_order_id)` RPC.
+ */
+export async function markRefundCompletedRPC(orderId: string): Promise<Order> {
+  if (!orderId) {
+    throw new Error('Order ID is required.');
+  }
+
+  const { error } = await supabase.rpc('mark_refund_completed', {
+    p_order_id: orderId,
+  });
+
+  if (error) {
+    throw new Error(formatErrorMessage(error, 'Failed to mark refund completed'));
+  }
+
+  const updated = await fetchOrderById(orderId);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent('order_status_updated', {
+        detail: { orderId, status: updated.status, order: updated },
+      })
+    );
+  }
+  return updated;
+}
+
+/**
+ * Fetches aggregate KPI stats strictly from real database rows.
+ * Returns null for timing averages when there is no real sample data (UI displays '-').
+ */
+export async function fetchDashboardStats(): Promise<OrderDashboardStats> {
+  const { data: ordersData, error } = await withSkewRetry(
+    () =>
+      supabase
+        .from('orders')
+        .select('id, status, total_amount, placed_at, packed_at, delivered_at'),
+    3,
+    600
+  );
+
+  if (error) {
+    throw new Error(formatErrorMessage(error, 'Failed to fetch dashboard statistics'));
+  }
+
+  const orders = (ordersData || []) as any[];
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+
+  let todayOrders = 0;
+  let pendingOrders = 0;
+  let packingOrders = 0;
+  let shippedOrders = 0;
+  let deliveredOrders = 0;
+  let cancelledOrders = 0;
+  let failedDeliveries = 0;
+  let totalRevenue = 0;
+  let todayRevenue = 0;
+
+  let packingTimeSum = 0;
+  let packingTimeCount = 0;
+  let deliveryTimeSum = 0;
+  let deliveryTimeCount = 0;
+  let runningLateOrders = 0;
+
+  const statusMap: Record<string, number> = {
+    pending: 0,
+    packing: 0,
+    packed: 0,
+    shipped: 0,
+    delivered: 0,
+    failed: 0,
+    cancelled: 0,
+  };
+
+  for (const o of orders) {
+    const placedTime = new Date(o.placed_at).getTime();
+    const amount = Number(o.total_amount || 0);
+    const s = (o.status || 'pending').toLowerCase();
+
+    if (s !== 'cancelled') {
+      totalRevenue += amount;
+      if (placedTime >= startOfToday) {
+        todayRevenue += amount;
+      }
+    }
+
+    if (placedTime >= startOfToday) {
+      todayOrders++;
+    }
+
+    if (s === 'pending') {
+      pendingOrders++;
+      if ((now.getTime() - placedTime) / 60000 > 30) runningLateOrders++;
+    } else if (s === 'packing' || s === 'packed') {
+      packingOrders++;
+      if ((now.getTime() - placedTime) / 60000 > 45) runningLateOrders++;
+    } else if (s === 'shipped') {
+      shippedOrders++;
+    } else if (s === 'delivered') {
+      deliveredOrders++;
+    } else if (s === 'failed') {
+      failedDeliveries++;
+    } else if (s === 'cancelled') {
+      cancelledOrders++;
+    }
+
+    if (statusMap[s] !== undefined) {
+      statusMap[s]++;
+    }
+
+    if (o.packed_at && o.placed_at) {
+      const pDiff = (new Date(o.packed_at).getTime() - placedTime) / 60000;
+      if (pDiff > 0 && pDiff < 1440) {
+        packingTimeSum += pDiff;
+        packingTimeCount++;
+      }
+    }
+
+    if (o.delivered_at && o.placed_at) {
+      const dDiff = (new Date(o.delivered_at).getTime() - placedTime) / 60000;
+      if (dDiff > 0 && dDiff < 2880) {
+        deliveryTimeSum += dDiff;
+        deliveryTimeCount++;
+      }
+    }
+  }
+
+  const totalCount = orders.length;
+  const statusBreakdown = (Object.keys(statusMap) as OrderStatus[]).map((status) => ({
+    status,
+    count: statusMap[status],
+    percentage: totalCount > 0 ? Math.round((statusMap[status] / totalCount) * 100) : 0,
+  }));
+
+  const { data: itemsData } = await supabase
+    .from('order_items')
+    .select('product_name, quantity, price_at_purchase')
+    .limit(500);
+
+  const productTotals: Record<string, { quantity: number; revenue: number }> = {};
+  for (const item of itemsData || []) {
+    const name = item.product_name || 'Unknown Product';
+    if (!productTotals[name]) productTotals[name] = { quantity: 0, revenue: 0 };
+    const qty = Number(item.quantity || 1);
+    const rev = qty * Number(item.price_at_purchase || 0);
+    productTotals[name].quantity += qty;
+    productTotals[name].revenue += rev;
+  }
+
+  const topProducts = Object.entries(productTotals)
+    .map(([name, val]) => ({ name, quantity: val.quantity, revenue: val.revenue }))
+    .sort((a, b) => b.quantity - a.quantity)
+    .slice(0, 5);
+
   return {
-    ...merged,
-    delivery,
+    totalOrders: totalCount,
+    todayOrders,
+    pendingOrders,
+    packingOrders,
+    shippedOrders,
+    deliveredOrders,
+    cancelledOrders,
+    failedDeliveries,
+    totalRevenue,
+    todayRevenue,
+    avgPackingDelayMinutes:
+      packingTimeCount > 0 ? Math.round(packingTimeSum / packingTimeCount) : null,
+    avgDeliveryMinutes:
+      deliveryTimeCount > 0 ? Math.round(deliveryTimeSum / deliveryTimeCount) : null,
+    runningLateOrders,
+    statusBreakdown,
+    topProducts,
   };
 }
 
 /**
- * Cancel an order via PostgreSQL RPC `cancel_order` with automatic graceful fallback
- * to direct table transactions if RPC is unavailable or encounters a network issue.
- * Restocks all order items back to inventory, sets status to cancelled,
- * and sets refund_status based on payment method and status.
+ * Exports orders to CSV without using window.alert.
  */
-export async function cancelOrderRPC(
-  orderId: string,
-  reason?: string
-): Promise<any> {
-  const cancelReason = reason || 'Customer Request';
-  const nowIso = new Date().toISOString();
-
-  // Try RPC first
-  try {
-    const { data, error } = await withSkewRetry(
-      () =>
-        supabase.rpc('cancel_order', {
-          p_order_id: orderId,
-          p_reason: cancelReason,
-        }),
-      2,
-      400
-    );
-
-    if (!error) {
-      // Also log customer timeline tracking event
-      try {
-        await logTrackingEvent({
-          order_id: orderId,
-          stage: 'cancelled',
-          title: 'Order Cancelled & Restocked',
-          description: `Order cancelled. Reason: ${cancelReason}. Items returned to inventory.`,
-          customer_message: `Your order has been cancelled: ${cancelReason}.`,
-          actor: 'admin',
-        });
-      } catch (logErr) {
-        console.warn('[orderService] Failed to log tracking event for cancellation:', logErr);
-      }
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(
-          new CustomEvent('order-status-changed', {
-            detail: { orderId, status: 'cancelled' },
-          })
-        );
-      }
-      return data;
-    }
-    console.warn('[orderService] cancel_order RPC returned error, switching to direct database transaction:', error);
-  } catch (rpcErr) {
-    console.warn('[orderService] cancel_order RPC exception, switching to direct database transaction:', rpcErr);
-  }
-
-  // Fallback: Direct database updates
-  try {
-    // 1. Fetch current order to check payment details
-    const { data: currentOrder } = await supabase
-      .from('orders')
-      .select('id, payment_status, payment_method, total_amount')
-      .eq('id', orderId)
-      .single();
-
-    const paymentStatus = (currentOrder?.payment_status || '').toLowerCase();
-    const paymentMethod = (currentOrder?.payment_method || '').toLowerCase();
-
-    const isPaid =
-      ['paid', 'completed', 'success'].includes(paymentStatus) ||
-      (paymentMethod && !paymentMethod.includes('cod') && paymentStatus !== 'failed');
-
-    const refundStatus = isPaid ? 'pending' : 'not_applicable';
-
-    // 2. Update orders table
-    const { error: orderUpdateErr } = await withSkewRetry(
-      () =>
-        supabase
-          .from('orders')
-          .update({
-            status: 'cancelled',
-            cancelled_at: nowIso,
-            notes: cancelReason,
-            updated_at: nowIso,
-          })
-          .eq('id', orderId),
-      3,
-      600
-    );
-
-    if (orderUpdateErr) {
-      console.error('[orderService] Direct order update failed:', orderUpdateErr);
-      throw new Error(orderUpdateErr.message || 'Failed to update order status');
-    }
-
-    // 3. Fetch order items and restock inventory
-    try {
-      const { data: orderItems } = await supabase
-        .from('order_items')
-        .select('id, product_id, quantity')
-        .eq('order_id', orderId);
-
-      if (orderItems && orderItems.length > 0) {
-        for (const item of orderItems) {
-          if (item.product_id && item.quantity > 0) {
-            try {
-              const { data: prod } = await supabase
-                .from('products')
-                .select('id, stock_quantity')
-                .eq('id', item.product_id)
-                .single();
-
-              if (prod && typeof prod.stock_quantity === 'number') {
-                const newStock = prod.stock_quantity + item.quantity;
-                await supabase
-                  .from('products')
-                  .update({
-                    stock_quantity: newStock,
-                    in_stock: newStock > 0,
-                  })
-                  .eq('id', item.product_id);
-              }
-            } catch (stockErr) {
-              console.warn('[orderService] Non-fatal product restock error:', stockErr);
-            }
-          }
-        }
-      }
-    } catch (itemsErr) {
-      console.warn('[orderService] Non-fatal order items restock query error:', itemsErr);
-    }
-
-    // 4. Update delivery status if exists
-    try {
-      await supabase
-        .from('deliveries')
-        .update({ status: 'cancelled', updated_at: nowIso })
-        .eq('order_id', orderId);
-    } catch (delErr) {
-      console.warn('[orderService] Non-fatal delivery cancel error:', delErr);
-    }
-
-    // 5. Auto-log timeline tracking event
-    try {
-      await logTrackingEvent({
-        order_id: orderId,
-        stage: 'cancelled',
-        title: 'Order Cancelled & Restocked',
-        description: `Order cancelled. Reason: ${cancelReason}. Items returned to inventory.`,
-        customer_message: `Your order has been cancelled: ${cancelReason}.`,
-        actor: 'admin',
-      });
-    } catch (logErr) {
-      console.warn('[orderService] Failed to log tracking event for cancellation:', logErr);
-    }
-
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(
-        new CustomEvent('order-status-changed', {
-          detail: { orderId, status: 'cancelled' },
-        })
-      );
-    }
-    return { success: true, message: 'Order cancelled and restocked successfully' };
-  } catch (fallbackErr: any) {
-    console.error('[orderService] Direct cancel fallback error:', fallbackErr);
-    throw new Error(fallbackErr.message || 'Failed to cancel order.');
-  }
-}
-
-/**
- * Mark a pending refund as completed via PostgreSQL RPC `mark_refund_completed`
- * with automatic graceful fallback to direct table updates.
- * Updates refund_status to 'completed' and sets refunded_at timestamp.
- */
-export async function markRefundCompletedRPC(orderId: string): Promise<any> {
-  const nowIso = new Date().toISOString();
-
-  // Try RPC first
-  try {
-    const { data, error } = await withSkewRetry(
-      () =>
-        supabase.rpc('mark_refund_completed', {
-          p_order_id: orderId,
-        }),
-      2,
-      400
-    );
-
-    if (!error) {
-      // Log tracking event
-      try {
-        await logTrackingEvent({
-          order_id: orderId,
-          stage: 'refunded',
-          title: 'Refund Processed & Completed',
-          description: 'Admin manually confirmed refund transaction outside the platform.',
-          customer_message: 'Your refund has been completed.',
-          actor: 'admin',
-        });
-      } catch (logErr) {
-        console.warn('[orderService] Failed to log tracking event for refund:', logErr);
-      }
-      return data;
-    }
-    console.warn('[orderService] mark_refund_completed RPC error, switching to direct update:', error);
-  } catch (rpcErr) {
-    console.warn('[orderService] mark_refund_completed RPC exception, switching to direct update:', rpcErr);
-  }
-
-  // Fallback: Direct table update
-  try {
-    const { error: updateErr } = await withSkewRetry(
-      () =>
-        supabase
-          .from('orders')
-          .update({
-            refund_status: 'completed',
-            refunded_at: nowIso,
-            updated_at: nowIso,
-          })
-          .eq('id', orderId),
-      3,
-      600
-    );
-
-    if (updateErr) {
-      console.error('[orderService] Direct refund update error:', updateErr);
-      throw new Error(updateErr.message || 'Failed to complete refund');
-    }
-
-    // Log tracking event
-    try {
-      await logTrackingEvent({
-        order_id: orderId,
-        stage: 'refunded',
-        title: 'Refund Processed & Completed',
-        description: 'Admin manually confirmed refund transaction outside the platform.',
-        customer_message: 'Your refund has been completed.',
-        actor: 'admin',
-      });
-    } catch (logErr) {
-      console.warn('[orderService] Failed to log tracking event for refund:', logErr);
-    }
-
-    return { success: true, message: 'Refund marked as completed' };
-  } catch (fallbackErr: any) {
-    console.error('[orderService] Direct refund completion error:', fallbackErr);
-    throw new Error(fallbackErr.message || 'Failed to complete refund.');
-  }
-}
-
-/**
- * Permanently delete an order and all its associated records (tracking events, deliveries, order items)
- * from the database, completely removing it from user order history and operational queues.
- */
-export async function deleteOrder(orderId: string): Promise<{ success: boolean; message?: string }> {
-  if (!orderId) {
-    throw new Error('Order ID is required to delete an order.');
-  }
-
-  try {
-    console.log('[orderService] Initiating order deletion for ID:', orderId);
-
-    // 1. Try atomic server-side RPC if configured in Supabase (runs with SECURITY DEFINER)
-    try {
-      const { data: rpcData, error: rpcErr } = await supabase.rpc('delete_order', {
-        p_order_id: orderId,
-      });
-
-      if (!rpcErr && rpcData) {
-        console.log('[orderService] Order successfully deleted via Supabase RPC delete_order:', rpcData);
-        // Clear local caches
-        cleanLocalOrderCaches(orderId);
-        if (typeof window !== 'undefined') {
-          window.dispatchEvent(
-            new CustomEvent('order-status-changed', {
-              detail: { orderId, status: 'deleted' },
-            })
-          );
-        }
-        return { success: true, message: 'Order successfully deleted from backend database.' };
-      }
-    } catch (rpcEx) {
-      console.warn('[orderService] RPC delete_order not available or threw, proceeding with direct cascade delete:', rpcEx);
-    }
-
-    // 2. Direct Cascade Deletion: Delete all child records first to satisfy Foreign Key constraints
-
-    // (a) Delete delivery tracking events
-    try {
-      const { data: delData } = await supabase
-        .from('deliveries')
-        .select('id')
-        .eq('order_id', orderId);
-
-      const deliveryIds = (delData || []).map((d: any) => d.id).filter(Boolean);
-      if (deliveryIds.length > 0) {
-        await supabase
-          .from('delivery_tracking_events')
-          .delete()
-          .in('delivery_id', deliveryIds);
-      }
-    } catch (e) {
-      console.warn('[orderService] Non-fatal delivery tracking cleanup by delivery_id:', e);
-    }
-
-    try {
-      await supabase
-        .from('delivery_tracking_events')
-        .delete()
-        .eq('order_id', orderId);
-    } catch (e) {
-      console.warn('[orderService] Non-fatal delivery tracking cleanup by order_id:', e);
-    }
-
-    // (b) Delete deliveries
-    try {
-      await supabase
-        .from('deliveries')
-        .delete()
-        .eq('order_id', orderId);
-    } catch (e) {
-      console.warn('[orderService] Non-fatal deliveries delete error:', e);
-    }
-
-    // (c) Delete reviews if any
-    try {
-      await supabase
-        .from('reviews')
-        .delete()
-        .eq('order_id', orderId);
-    } catch (e) {
-      // Non-fatal if reviews table doesn't have order_id
-    }
-
-    // (d) Delete order items (CRITICAL: Foreign key referencing orders(id) requires this to be deleted first)
-    try {
-      const { error: itemsErr } = await withSkewRetry(
-        () =>
-          supabase
-            .from('order_items')
-            .delete()
-            .eq('order_id', orderId),
-        3,
-        600
-      );
-
-      if (itemsErr) {
-        console.warn('[orderService] Warning while deleting order_items:', itemsErr);
-      }
-    } catch (e) {
-      console.warn('[orderService] Non-fatal order_items delete exception:', e);
-    }
-
-    // 3. Delete order record from orders table
-    const { error: orderDeleteErr } = await withSkewRetry(
-      () =>
-        supabase
-          .from('orders')
-          .delete()
-          .eq('id', orderId),
-      3,
-      600
-    );
-
-    if (orderDeleteErr) {
-      console.error('[orderService] Failed to delete order from orders table:', orderDeleteErr);
-      throw new Error(orderDeleteErr.message || 'Failed to delete order from database.');
-    }
-
-    // 4. Clear local caches
-    cleanLocalOrderCaches(orderId);
-
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(
-        new CustomEvent('order-status-changed', {
-          detail: { orderId, status: 'deleted' },
-        })
-      );
-    }
-
-    console.log('[orderService] Order permanently deleted from Supabase backend:', orderId);
-    return { success: true, message: 'Order successfully deleted and removed from user history.' };
-  } catch (err: any) {
-    console.error('[orderService] deleteOrder error:', err);
-    throw new Error(err.message || 'Failed to delete order from backend database.');
-  }
-}
-
-/**
- * Helper to purge local storage delivery and tracking caches for a deleted order
- */
-function cleanLocalOrderCaches(orderId: string): void {
-  try {
-    localStorage.removeItem(`gr_admin_tracking_events_v1_${orderId}`);
-    const rawDeliveries = localStorage.getItem('gr_admin_deliveries_v1');
-    if (rawDeliveries) {
-      const parsed = JSON.parse(rawDeliveries);
-      if (parsed[orderId]) {
-        delete parsed[orderId];
-        localStorage.setItem('gr_admin_deliveries_v1', JSON.stringify(parsed));
-      }
-    }
-    const cachedOrders = getCachedOrders();
-    if (cachedOrders[orderId]) {
-      delete cachedOrders[orderId];
-      localStorage.setItem(LOCAL_STORAGE_ORDERS_CACHE_KEY, JSON.stringify(cachedOrders));
-    }
-  } catch (e) {
-    console.warn('[orderService] Error cleaning local order caches:', e);
-  }
-}
-
-/**
- * Alias for deleteOrder to explicitly delete an order from a user's order history
- */
-export const deleteUserOrder = deleteOrder;
-
-/**
- * Fetch aggregated statistics for the operations & logistics dashboard.
- */
-export async function fetchDashboardStats(): Promise<OrderDashboardStats> {
-  try {
-    const { data, error } = await withSkewRetry(
-      () =>
-        supabase
-          .from('orders')
-          .select('id, status, total_amount, placed_at, packed_at, delivered_at, order_items(product_name, quantity, price_at_purchase)')
-          .order('placed_at', { ascending: false })
-          .limit(1000),
-      3,
-      600
-    );
-
-    if (error) throw error;
-
-    const orders = data || [];
-    const now = new Date();
-    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-
-    let totalOrders = orders.length;
-    let todayOrders = 0;
-    let pendingOrders = 0;
-    let packingOrders = 0;
-    let shippedOrders = 0;
-    let deliveredOrders = 0;
-    let cancelledOrders = 0;
-    let failedDeliveries = 0;
-    let totalRevenue = 0;
-    let todayRevenue = 0;
-
-    let totalPackingDurationMins = 0;
-    let packingDurationSamples = 0;
-    let totalDeliveryDurationMins = 0;
-    let deliveryDurationSamples = 0;
-    let runningLateOrders = 0;
-
-    const productSalesMap: Record<string, { name: string; quantity: number; revenue: number }> = {};
-
-    orders.forEach((o: any) => {
-      const s = (o.status || '').toLowerCase();
-      const amount = Number(o.total_amount) || 0;
-      const placedTimestamp = o.placed_at ? new Date(o.placed_at).getTime() : 0;
-      const isToday = placedTimestamp >= startOfToday;
-
-      if (isToday) {
-        todayOrders++;
-        if (s !== 'cancelled') {
-          todayRevenue += amount;
-        }
-      }
-
-      if (s !== 'cancelled') {
-        totalRevenue += amount;
-      }
-
-      if (s === 'pending' || s === 'confirmed') pendingOrders++;
-      else if (s === 'packing' || s === 'packed') packingOrders++;
-      else if (s === 'shipped') shippedOrders++;
-      else if (s === 'delivered') deliveredOrders++;
-      else if (s === 'failed') failedDeliveries++;
-      else if (s === 'cancelled') cancelledOrders++;
-
-      // Packing delay metric calculation
-      if (o.placed_at && o.packed_at) {
-        const p1 = new Date(o.placed_at).getTime();
-        const p2 = new Date(o.packed_at).getTime();
-        if (p2 > p1) {
-          totalPackingDurationMins += (p2 - p1) / 60000;
-          packingDurationSamples++;
-        }
-      }
-
-      // Delivery duration metric calculation
-      if (o.placed_at && o.delivered_at) {
-        const d1 = new Date(o.placed_at).getTime();
-        const d2 = new Date(o.delivered_at).getTime();
-        if (d2 > d1) {
-          totalDeliveryDurationMins += (d2 - d1) / 60000;
-          deliveryDurationSamples++;
-        }
-      }
-
-      // Product sales rollup
-      if (Array.isArray(o.order_items)) {
-        o.order_items.forEach((item: any) => {
-          const name = item.product_name || 'Product';
-          const qty = Number(item.quantity) || 1;
-          const rev = qty * (Number(item.price_at_purchase) || 0);
-          if (!productSalesMap[name]) {
-            productSalesMap[name] = { name, quantity: 0, revenue: 0 };
-          }
-          productSalesMap[name].quantity += qty;
-          productSalesMap[name].revenue += rev;
-        });
-      }
-    });
-
-    const avgPackingDelayMinutes =
-      packingDurationSamples > 0 ? Math.round(totalPackingDurationMins / packingDurationSamples) : 18;
-    const avgDeliveryMinutes =
-      deliveryDurationSamples > 0 ? Math.round(totalDeliveryDurationMins / deliveryDurationSamples) : 42;
-
-    const statusBreakdown: { status: OrderStatus; count: number; percentage: number }[] = [
-      {
-        status: 'pending',
-        count: pendingOrders,
-        percentage: totalOrders > 0 ? Math.round((pendingOrders / totalOrders) * 100) : 0,
-      },
-      {
-        status: 'packing',
-        count: packingOrders,
-        percentage: totalOrders > 0 ? Math.round((packingOrders / totalOrders) * 100) : 0,
-      },
-      {
-        status: 'shipped',
-        count: shippedOrders,
-        percentage: totalOrders > 0 ? Math.round((shippedOrders / totalOrders) * 100) : 0,
-      },
-      {
-        status: 'delivered',
-        count: deliveredOrders,
-        percentage: totalOrders > 0 ? Math.round((deliveredOrders / totalOrders) * 100) : 0,
-      },
-      {
-        status: 'failed',
-        count: failedDeliveries,
-        percentage: totalOrders > 0 ? Math.round((failedDeliveries / totalOrders) * 100) : 0,
-      },
-      {
-        status: 'cancelled',
-        count: cancelledOrders,
-        percentage: totalOrders > 0 ? Math.round((cancelledOrders / totalOrders) * 100) : 0,
-      },
-    ];
-
-    const topProducts = Object.values(productSalesMap)
-      .sort((a, b) => b.quantity - a.quantity)
-      .slice(0, 5);
-
-    return {
-      totalOrders,
-      todayOrders,
-      pendingOrders,
-      packingOrders,
-      shippedOrders,
-      deliveredOrders,
-      cancelledOrders,
-      failedDeliveries,
-      totalRevenue,
-      todayRevenue,
-      avgPackingDelayMinutes,
-      avgDeliveryMinutes,
-      runningLateOrders,
-      statusBreakdown,
-      topProducts,
-    };
-  } catch (err: any) {
-    console.error('[orderService] fetchDashboardStats error:', err);
-    return {
-      totalOrders: 0,
-      todayOrders: 0,
-      pendingOrders: 0,
-      packingOrders: 0,
-      shippedOrders: 0,
-      deliveredOrders: 0,
-      cancelledOrders: 0,
-      failedDeliveries: 0,
-      totalRevenue: 0,
-      todayRevenue: 0,
-      avgPackingDelayMinutes: 0,
-      avgDeliveryMinutes: 0,
-      runningLateOrders: 0,
-      statusBreakdown: [],
-      topProducts: [],
-    };
-  }
-}
-
-/**
- * Browser-side CSV generator and trigger download
- */
-export function exportOrdersToCSV(orders: Order[], filename = 'giriraj_orders_export.csv') {
+export function exportOrdersToCSV(orders: Order[]): void {
   if (!orders || orders.length === 0) {
-    alert('No orders available to export.');
-    return;
+    throw new Error('No orders available to export.');
   }
 
   const headers = [
     'Order ID',
+    'Short ID',
     'Placed At',
     'Status',
-    'Recipient Name',
-    'Recipient Phone',
-    'Address Line 1',
-    'Address Line 2',
+    'Customer Name',
+    'Customer Phone',
     'City',
-    'State',
     'Pincode',
-    'Items Count',
-    'Subtotal (INR)',
-    'Total Amount (INR)',
+    'Address',
+    'Subtotal',
+    'Total Amount',
     'Payment Method',
     'Payment Status',
-    'Coupon Code',
-    'Delivery Notes',
-    'Assigned Rider',
+    'Items Summary',
+    'Packed At',
+    'Shipped At',
+    'Delivered At',
   ];
 
-  const rows = orders.map((o) => [
-    `"${o.id || ''}"`,
-    `"${o.placed_at ? new Date(o.placed_at).toLocaleString('en-IN') : ''}"`,
-    `"${(o.status || '').toUpperCase()}"`,
-    `"${(o.recipient_name || '').replace(/"/g, '""')}"`,
-    `"${o.recipient_phone || ''}"`,
-    `"${(o.address_line1 || '').replace(/"/g, '""')}"`,
-    `"${(o.address_line2 || '').replace(/"/g, '""')}"`,
-    `"${o.city || ''}"`,
-    `"${o.state || ''}"`,
-    `"${o.pincode || ''}"`,
-    `"${o.item_count || 0}"`,
-    `"${o.subtotal || 0}"`,
-    `"${o.total_amount || 0}"`,
-    `"${o.payment_method || 'COD'}"`,
-    `"${o.payment_status || 'pending'}"`,
-    `"${o.coupon_code || ''}"`,
-    `"${(o.delivery_notes || '').replace(/"/g, '""')}"`,
-    `"${o.delivery?.delivery_partner?.name || 'Unassigned'}"`,
-  ]);
+  const escapeCsv = (val: any) => {
+    const str = String(val ?? '');
+    if (str.includes(',') || str.includes('"') || str.includes('\n')) {
+      return `"${str.replace(/"/g, '""')}"`;
+    }
+    return str;
+  };
 
-  const csvContent = [headers.join(','), ...rows.map((r) => r.join(','))].join('\r\n');
-  const blob = new Blob(['\uFEFF' + csvContent], { type: 'text/csv;charset=utf-8;' });
+  const rows = orders.map((o) => {
+    const itemsText = (o.order_items || []).map((i) => `${i.product_name} (x${i.quantity})`).join('; ');
+    return [
+      o.id,
+      o.short_id || o.id.slice(0, 8).toUpperCase(),
+      o.placed_at,
+      o.status,
+      o.recipient_name,
+      o.recipient_phone,
+      o.city,
+      o.pincode,
+      `${o.address_line1 || ''} ${o.address_line2 || ''}`.trim(),
+      o.subtotal,
+      o.total_amount,
+      o.payment_method || '',
+      o.payment_status || '',
+      itemsText,
+      o.packed_at || '',
+      o.shipped_at || '',
+      o.delivered_at || '',
+    ].map(escapeCsv);
+  });
+
+  const csvContent = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
-  link.setAttribute('href', url);
-  link.setAttribute('download', filename);
+  link.href = url;
+  link.setAttribute('download', `smartrun-orders-${new Date().toISOString().split('T')[0]}.csv`);
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
   URL.revokeObjectURL(url);
 }
 
-export interface OrderStatusCounts {
+/**
+ * Fetches live order status counts via `get_order_status_counts()` RPC.
+ */
+export async function fetchOrderStatusCounts(): Promise<{
   all: number;
   pending: number;
   packing: number;
@@ -1297,39 +739,25 @@ export interface OrderStatusCounts {
   shipped: number;
   delivered: number;
   cancelled: number;
-}
+}> {
+  const { data, error } = await withSkewRetry(
+    () => supabase.rpc('get_order_status_counts'),
+    3,
+    500
+  );
 
-/**
- * Fast aggregate counts for all order fulfillment stages
- */
-export async function fetchOrderStatusCounts(): Promise<OrderStatusCounts> {
-  try {
-    const { data, error } = await supabase.from('orders').select('status');
-    if (error) throw error;
-    const counts: OrderStatusCounts = {
-      all: data ? data.length : 0,
-      pending: 0,
-      packing: 0,
-      packed: 0,
-      shipped: 0,
-      delivered: 0,
-      cancelled: 0,
-    };
-    if (data) {
-      data.forEach((row: any) => {
-        const st = (row.status || '').toLowerCase().trim();
-        if (st === 'pending' || st === 'confirmed' || st === 'placed') counts.pending++;
-        else if (st === 'packing' || st === 'in_packing') counts.packing++;
-        else if (st === 'packed' || st === 'ready') counts.packed++;
-        else if (st === 'shipped' || st === 'dispatched' || st === 'out_for_delivery') counts.shipped++;
-        else if (st === 'delivered' || st === 'completed') counts.delivered++;
-        else if (st === 'cancelled' || st === 'canceled') counts.cancelled++;
-      });
-    }
-    return counts;
-  } catch (err) {
-    console.warn('[orderService] fetchOrderStatusCounts failed:', err);
-    return { all: 0, pending: 0, packing: 0, packed: 0, shipped: 0, delivered: 0, cancelled: 0 };
+  if (error) {
+    throw new Error(formatErrorMessage(error, 'Failed to fetch order counts'));
   }
-}
 
+  const raw = (data || {}) as Record<string, unknown>;
+  return {
+    all: Number(raw.all ?? 0),
+    pending: Number(raw.pending ?? 0),
+    packing: Number(raw.packing ?? 0),
+    packed: Number(raw.packed ?? 0),
+    shipped: Number(raw.shipped ?? 0),
+    delivered: Number(raw.delivered ?? 0),
+    cancelled: Number(raw.cancelled ?? 0),
+  };
+}

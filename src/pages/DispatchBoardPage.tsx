@@ -3,9 +3,7 @@ import { useNavigate, Link } from 'react-router-dom';
 import { supabase } from '../lib/supabaseClient';
 import { Order, Delivery } from '../types';
 import { fetchOrdersList } from '../services/orderService';
-import {
-  fetchDeliveryByOrderId,
-} from '../services/deliveryService';
+import { OfflineBanner } from '../components/OfflineBanner';
 import {
   formatCurrency,
   formatShortId,
@@ -56,6 +54,7 @@ export const DispatchBoardPage: React.FC = () => {
   const [deliveries, setDeliveries] = useState<Record<string, Delivery>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [fromCache, setFromCache] = useState(false);
   const [now, setNow] = useState<number>(Date.now());
 
   // Live timer tick every 1000ms so elapsed time since leaving warehouse counts in real time
@@ -71,12 +70,11 @@ export const DispatchBoardPage: React.FC = () => {
     setError(null);
 
     try {
-      // Only fetch orders that are already out from warehouse / left for delivery
       const orderRes = await fetchOrdersList({ statusIn: ['shipped'], pageSize: 500 });
 
       setOrders(orderRes.orders);
+      setFromCache(orderRes.fromCache);
 
-      // Extract deliveries already augmented by fetchOrdersList
       const delMap: Record<string, Delivery> = {};
       orderRes.orders.forEach((order) => {
         if (order.delivery) {
@@ -127,17 +125,13 @@ export const DispatchBoardPage: React.FC = () => {
     if (['delivered', 'cancelled', 'failed'].includes(order.status)) return false;
     if (del?.status === 'delivered' || del?.status === 'failed') return false;
 
-    // Must be shipped or delivery marked picked_up / out_for_delivery / near_destination
-    return (
-      order.status === 'shipped' ||
-      del?.status === 'picked_up' ||
-      del?.status === 'out_for_delivery' ||
-      del?.status === 'near_destination'
-    );
+    // Must be shipped or delivery marked in_transit
+    return order.status === 'shipped' || del?.status === 'in_transit';
   });
 
   return (
     <div className="space-y-4">
+      <OfflineBanner visible={fromCache} />
       {/* Error Alert */}
       {error && (
         <div className="p-3.5 bg-rose-50 border border-rose-200 text-rose-800 text-xs sm:text-sm rounded-xl flex items-start gap-2.5">
@@ -185,7 +179,6 @@ export const DispatchBoardPage: React.FC = () => {
             // Timestamp when order left warehouse or was picked up by rider
             const leftWarehouseTime =
               delivery?.picked_up_at ||
-              delivery?.out_for_delivery_at ||
               order.shipped_at ||
               delivery?.updated_at ||
               order.updated_at ||
@@ -259,7 +252,7 @@ export const DispatchBoardPage: React.FC = () => {
                     <div className="flex items-start gap-1.5 text-slate-600 text-xs">
                       <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
                       <span className="break-words leading-relaxed">
-                        {[order.address_line1 || order.delivery_address, order.city, order.pincode].filter(Boolean).join(', ') || 'No address provided'}
+                        {[order.address_line1, order.address_line2, order.city, order.pincode].filter(Boolean).join(', ') || 'No address provided'}
                       </span>
                     </div>
 

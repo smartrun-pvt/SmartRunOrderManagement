@@ -1,429 +1,318 @@
 import { supabase } from '../lib/supabaseClient';
 import { withSkewRetry } from '../utils/supabaseHelper';
+import { formatErrorMessage } from '../utils/orderHelpers';
 import {
-  Delivery,
   DeliveryPartner,
+  Delivery,
   DeliveryStatus,
   DeliveryTrackingEvent,
-  OrderStatus,
   ProofOfDelivery,
 } from '../types';
 
-const LOCAL_STORAGE_PARTNERS_KEY = 'gr_admin_delivery_partners_v1';
-const LOCAL_STORAGE_DELIVERIES_KEY = 'gr_admin_deliveries_v1';
-const LOCAL_STORAGE_EVENTS_KEY = 'gr_admin_tracking_events_v1';
+const PARTNER_COLUMNS =
+  'id, name, phone, vehicle_type, vehicle_number, is_active, rating, avatar_url, status, current_hub, created_at, updated_at';
 
-// No default/demo partners - starts with a clean slate
-const DEFAULT_PARTNERS: DeliveryPartner[] = [];
+const DELIVERY_COLUMNS =
+  'id, order_id, delivery_partner_id, status, otp, assigned_at, picked_up_at, delivered_at, estimated_delivery_at, proof_of_delivery, failure_reason, failure_action, delivery_notes, created_at, updated_at';
 
-// Helper: Local fallback store read/write
-function getLocalPartners(): DeliveryPartner[] {
-  try {
-    const raw = localStorage.getItem(LOCAL_STORAGE_PARTNERS_KEY);
-    if (raw) {
-      const parsed: DeliveryPartner[] = JSON.parse(raw);
-      // Filter out any legacy demo partners (dp-101, dp-102, dp-103, dp-104)
-      const clean = parsed.filter(
-        (p) => !['dp-101', 'dp-102', 'dp-103', 'dp-104'].includes(p.id)
-      );
-      if (clean.length !== parsed.length) {
-        localStorage.setItem(LOCAL_STORAGE_PARTNERS_KEY, JSON.stringify(clean));
-      }
-      return clean;
-    }
-  } catch (e) {
-    console.warn('Error reading local delivery partners:', e);
+const ALLOWED_DELIVERY_STATUSES: readonly DeliveryStatus[] = [
+  'unassigned',
+  'assigned',
+  'in_transit',
+  'delivered',
+  'failed',
+];
+
+function normalizeDeliveryStatus(status: string | null | undefined): DeliveryStatus {
+  const norm = (status || '').trim().toLowerCase();
+  if (ALLOWED_DELIVERY_STATUSES.includes(norm as DeliveryStatus)) {
+    return norm as DeliveryStatus;
   }
-  localStorage.setItem(LOCAL_STORAGE_PARTNERS_KEY, JSON.stringify([]));
-  return [];
+  if (norm === 'picked_up' || norm === 'out_for_delivery' || norm === 'near_destination') {
+    return 'in_transit';
+  }
+  if (norm === 'returned') {
+    return 'failed';
+  }
+  return 'unassigned';
 }
 
-function saveLocalPartners(partners: DeliveryPartner[]) {
-  try {
-    localStorage.setItem(LOCAL_STORAGE_PARTNERS_KEY, JSON.stringify(partners));
-  } catch (e) {
-    console.warn('Error saving local delivery partners:', e);
-  }
+function normalizeDeliveryPartner(raw: any, activeOrderCount = 0): DeliveryPartner {
+  return {
+    id: String(raw.id),
+    name: String(raw.name || 'Unnamed Rider'),
+    phone: String(raw.phone || ''),
+    vehicle_type: (raw.vehicle_type || 'bike') as DeliveryPartner['vehicle_type'],
+    vehicle_number: String(raw.vehicle_number || ''),
+    is_active: Boolean(raw.is_active ?? true),
+    rating: Number(raw.rating ?? 5.0),
+    avatar_url: raw.avatar_url || null,
+    status: raw.status || null,
+    current_hub: raw.current_hub || null,
+    created_at: raw.created_at || null,
+    updated_at: raw.updated_at || null,
+    current_active_orders: activeOrderCount,
+  };
 }
 
-export function getLocalDeliveries(): Record<string, Delivery> {
-  try {
-    const raw = localStorage.getItem(LOCAL_STORAGE_DELIVERIES_KEY);
-    if (raw) return JSON.parse(raw);
-  } catch (e) {
-    console.warn('Error reading local deliveries:', e);
-  }
-  return {};
-}
+function normalizeDelivery(raw: any, partnerMap?: Map<string, DeliveryPartner>): Delivery {
+  const partnerId = raw.delivery_partner_id ? String(raw.delivery_partner_id) : null;
+  const embeddedPartner = raw.delivery_partner
+    ? normalizeDeliveryPartner(raw.delivery_partner)
+    : partnerId && partnerMap?.has(partnerId)
+    ? partnerMap.get(partnerId) || null
+    : null;
 
-export function saveLocalDelivery(delivery: Delivery) {
-  try {
-    const all = getLocalDeliveries();
-    all[delivery.order_id] = delivery;
-    localStorage.setItem(LOCAL_STORAGE_DELIVERIES_KEY, JSON.stringify(all));
-  } catch (e) {
-    console.warn('Error saving local delivery:', e);
-  }
+  return {
+    id: String(raw.id),
+    order_id: String(raw.order_id),
+    delivery_partner_id: partnerId,
+    delivery_partner: embeddedPartner,
+    status: normalizeDeliveryStatus(raw.status),
+    otp: raw.otp || null,
+    assigned_at: raw.assigned_at || null,
+    picked_up_at: raw.picked_up_at || null,
+    delivered_at: raw.delivered_at || null,
+    estimated_delivery_at: raw.estimated_delivery_at || null,
+    proof_of_delivery: raw.proof_of_delivery || null,
+    failure_reason: raw.failure_reason || null,
+    failure_action: raw.failure_action || null,
+    delivery_notes: raw.delivery_notes || null,
+    created_at: raw.created_at || null,
+    updated_at: raw.updated_at || null,
+  };
 }
 
 /**
- * Fetch all assigned delivery records across both Supabase and localStorage
+ * Fetches active order counts per delivery partner from `deliveries` (assigned / in_transit).
  */
-export async function fetchAllAssignedDeliveries(): Promise<Record<string, Delivery>> {
-  const result: Record<string, Delivery> = {};
+async function fetchActiveOrderCountsByPartner(): Promise<Map<string, number>> {
+  const counts = new Map<string, number>();
+  const { data, error } = await withSkewRetry(
+    () =>
+      supabase
+        .from('deliveries')
+        .select('delivery_partner_id, status')
+        .in('status', ['assigned', 'in_transit'])
+        .not('delivery_partner_id', 'is', null),
+    2,
+    500
+  );
 
-  // 1. Get from localStorage first
-  const localMap = getLocalDeliveries();
-  Object.entries(localMap).forEach(([orderId, del]) => {
-    if (del && (del.delivery_partner_id || (del as any).rider_id)) {
-      result[orderId] = del;
-    }
-  });
-
-  // 2. Supplement and merge with Supabase deliveries
-  try {
-    const { data: dbDeliveries } = await supabase
-      .from('deliveries')
-      .select('*, delivery_partner:delivery_partners(*)')
-      .not('delivery_partner_id', 'is', null);
-
-    if (dbDeliveries && Array.isArray(dbDeliveries)) {
-      for (const d of dbDeliveries) {
-        if (d.order_id) {
-          result[d.order_id] = {
-            ...result[d.order_id],
-            ...d,
-            delivery_partner: d.delivery_partner
-              ? normalizeDeliveryPartner(d.delivery_partner)
-              : result[d.order_id]?.delivery_partner || null,
-          };
-        }
-      }
-    }
-  } catch (e) {
-    console.warn('[deliveryService] fetchAllAssignedDeliveries Supabase query:', e);
+  if (error) {
+    console.warn('[deliveryService] Failed to compute active rider counts:', error.message);
+    return counts;
   }
 
+  for (const row of data || []) {
+    const pid = row.delivery_partner_id ? String(row.delivery_partner_id) : '';
+    if (!pid) continue;
+    counts.set(pid, (counts.get(pid) || 0) + 1);
+  }
+  return counts;
+}
+
+/**
+ * Fetches all delivery partners directly from Supabase with computed active order counts.
+ */
+export async function fetchDeliveryPartners(): Promise<DeliveryPartner[]> {
+  const [{ data, error }, activeCounts] = await Promise.all([
+    withSkewRetry(
+      () =>
+        supabase
+          .from('delivery_partners')
+          .select(PARTNER_COLUMNS)
+          .order('is_active', { ascending: false })
+          .order('name', { ascending: true }),
+      3,
+      600
+    ),
+    fetchActiveOrderCountsByPartner(),
+  ]);
+
+  if (error) {
+    throw new Error(formatErrorMessage(error, 'Failed to load delivery partners'));
+  }
+
+  return (data || []).map((row) =>
+    normalizeDeliveryPartner(row, activeCounts.get(String(row.id)) || 0)
+  );
+}
+
+/**
+ * Creates or updates a delivery partner sending ONLY real database columns.
+ */
+export async function saveDeliveryPartner(
+  partner: Partial<DeliveryPartner> & { name: string; phone: string }
+): Promise<DeliveryPartner> {
+  const nowIso = new Date().toISOString();
+  const payload: Record<string, any> = {
+    name: partner.name.trim(),
+    phone: partner.phone.trim(),
+    vehicle_type: partner.vehicle_type || 'bike',
+    vehicle_number: (partner.vehicle_number || '').trim().toUpperCase(),
+    is_active: partner.is_active ?? true,
+    rating: Number(partner.rating ?? 5.0),
+    avatar_url: partner.avatar_url || null,
+    status: partner.status ?? null,
+    current_hub: partner.current_hub ?? null,
+    updated_at: nowIso,
+  };
+
+  if (partner.id) {
+    const { data, error } = await supabase
+      .from('delivery_partners')
+      .update(payload)
+      .eq('id', partner.id)
+      .select(PARTNER_COLUMNS)
+      .single();
+
+    if (error) {
+      throw new Error(formatErrorMessage(error, 'Failed to update delivery partner'));
+    }
+
+    const activeCounts = await fetchActiveOrderCountsByPartner();
+    return normalizeDeliveryPartner(data, activeCounts.get(String(data.id)) || 0);
+  }
+
+  const { data, error } = await supabase
+    .from('delivery_partners')
+    .insert({ ...payload, created_at: nowIso })
+    .select(PARTNER_COLUMNS)
+    .single();
+
+  if (error) {
+    throw new Error(formatErrorMessage(error, 'Failed to create delivery partner'));
+  }
+
+  return normalizeDeliveryPartner(data, 0);
+}
+
+/**
+ * Activates or deactivates a delivery partner in Supabase.
+ */
+export async function togglePartnerActiveStatus(
+  partnerId: string,
+  isActive: boolean
+): Promise<DeliveryPartner> {
+  const { data, error } = await supabase
+    .from('delivery_partners')
+    .update({ is_active: isActive, updated_at: new Date().toISOString() })
+    .eq('id', partnerId)
+    .select(PARTNER_COLUMNS)
+    .single();
+
+  if (error) {
+    throw new Error(formatErrorMessage(error, 'Failed to update delivery partner status'));
+  }
+
+  const activeCounts = await fetchActiveOrderCountsByPartner();
+  return normalizeDeliveryPartner(data, activeCounts.get(String(data.id)) || 0);
+}
+
+/**
+ * Deactivates a delivery partner (is_active = false). Partners are never hard-deleted.
+ */
+export async function deleteDeliveryPartner(partnerId: string): Promise<DeliveryPartner> {
+  return togglePartnerActiveStatus(partnerId, false);
+}
+
+/**
+ * Fetches a single rider by ID from `delivery_partners`.
+ */
+export async function fetchRiderById(partnerId: string): Promise<DeliveryPartner | null> {
+  if (!partnerId) return null;
+
+  const { data, error } = await withSkewRetry(
+    () =>
+      supabase
+        .from('delivery_partners')
+        .select(PARTNER_COLUMNS)
+        .eq('id', partnerId)
+        .maybeSingle(),
+    2,
+    400
+  );
+
+  if (error) {
+    throw new Error(formatErrorMessage(error, 'Failed to load rider details'));
+  }
+
+  if (!data) return null;
+  const activeCounts = await fetchActiveOrderCountsByPartner();
+  return normalizeDeliveryPartner(data, activeCounts.get(String(data.id)) || 0);
+}
+
+/**
+ * Fetches all assigned deliveries from Supabase keyed by order_id.
+ */
+export async function fetchAllAssignedDeliveries(): Promise<Record<string, Delivery>> {
+  const [{ data, error }, partners] = await Promise.all([
+    withSkewRetry(
+      () =>
+        supabase
+          .from('deliveries')
+          .select(DELIVERY_COLUMNS)
+          .order('updated_at', { ascending: false }),
+      2,
+      500
+    ),
+    fetchDeliveryPartners().catch(() => [] as DeliveryPartner[]),
+  ]);
+
+  if (error) {
+    throw new Error(formatErrorMessage(error, 'Failed to load deliveries'));
+  }
+
+  const partnerMap = new Map(partners.map((p) => [p.id, p]));
+  const result: Record<string, Delivery> = {};
+  for (const row of data || []) {
+    if (!row.order_id) continue;
+    if (!result[row.order_id]) {
+      result[row.order_id] = normalizeDelivery(row, partnerMap);
+    }
+  }
   return result;
 }
 
-function getLocalEvents(orderId: string): DeliveryTrackingEvent[] {
-  try {
-    const raw = localStorage.getItem(`${LOCAL_STORAGE_EVENTS_KEY}_${orderId}`);
-    if (raw) return JSON.parse(raw);
-  } catch (e) {
-    console.warn('Error reading local tracking events:', e);
-  }
-  return [];
-}
-
-function saveLocalEvent(event: DeliveryTrackingEvent) {
-  try {
-    const existing = getLocalEvents(event.order_id);
-    const updated = [event, ...existing];
-    localStorage.setItem(`${LOCAL_STORAGE_EVENTS_KEY}_${event.order_id}`, JSON.stringify(updated));
-  } catch (e) {
-    console.warn('Error saving local tracking event:', e);
-  }
-}
-
 /**
- * Normalizes raw backend record from delivery_partners or riders table into clean DeliveryPartner
- */
-export function normalizeDeliveryPartner(raw: any): DeliveryPartner {
-  if (!raw) {
-    return {
-      id: `dp-${Date.now()}`,
-      name: 'Rider',
-      phone: '',
-      vehicle_type: 'bike',
-      vehicle_number: '',
-      is_active: true,
-      rating: 5.0,
-      total_completed: 0,
-      created_at: new Date().toISOString(),
-    };
-  }
-
-  const id = String(raw.id || raw.rider_id || raw.partner_id || `dp-${Date.now()}`);
-  const name = String(raw.name || raw.rider_name || raw.full_name || raw.username || 'Rider');
-  const phone = String(raw.phone || raw.phone_number || raw.mobile || raw.contact_number || '');
-  const vehicle_type = (raw.vehicle_type || raw.vehicle || 'bike') as DeliveryPartner['vehicle_type'];
-  const vehicle_number = String(raw.vehicle_number || raw.vehicle_no || raw.plate_number || '');
-  const is_active = raw.is_active !== undefined ? Boolean(raw.is_active) : raw.status ? raw.status === 'active' || raw.status === 'online' : true;
-  const rating = typeof raw.rating === 'number' ? raw.rating : parseFloat(raw.rating) || 5.0;
-  const total_completed = Number(raw.total_completed ?? raw.deliveries_completed ?? raw.total_trips ?? raw.completed_orders ?? 0);
-  const current_active_orders = Number(raw.current_active_orders ?? raw.active_orders ?? 0);
-  const avatar_url = raw.avatar_url || raw.photo_url || raw.profile_picture || null;
-  const created_at = raw.created_at || raw.joined_at || null;
-
-  return {
-    id,
-    name,
-    phone,
-    vehicle_type,
-    vehicle_number,
-    is_active,
-    rating,
-    total_completed,
-    current_active_orders,
-    avatar_url,
-    created_at,
-  };
-}
-
-/**
- * Fetch specific rider details from backend by ID
- */
-export async function fetchRiderById(riderId: string): Promise<DeliveryPartner | null> {
-  if (!riderId) return null;
-
-  // 1. Check delivery_partners in backend
-  try {
-    const { data, error } = await supabase
-      .from('delivery_partners')
-      .select('*')
-      .eq('id', riderId)
-      .maybeSingle();
-
-    if (!error && data) {
-      return normalizeDeliveryPartner(data);
-    }
-  } catch {}
-
-  // 2. Check riders in backend
-  try {
-    const { data, error } = await supabase
-      .from('riders')
-      .select('*')
-      .eq('id', riderId)
-      .maybeSingle();
-
-    if (!error && data) {
-      return normalizeDeliveryPartner(data);
-    }
-  } catch {}
-
-  // 3. Check local partners cache
-  const local = getLocalPartners();
-  const found = local.find((p) => p.id === riderId);
-  return found || null;
-}
-
-/**
- * Fetch all delivery partners / riders from backend
- */
-export async function fetchDeliveryPartners(): Promise<DeliveryPartner[]> {
-  // 1. Try delivery_partners in backend
-  try {
-    const { data, error } = await withSkewRetry(
-      () => supabase.from('delivery_partners').select('*').order('name'),
-      2,
-      400
-    );
-
-    if (!error && data && data.length > 0) {
-      const normalized = data.map(normalizeDeliveryPartner);
-      saveLocalPartners(normalized);
-      return normalized;
-    }
-  } catch (err) {
-    console.warn('Backend delivery_partners query failed, checking riders table:', err);
-  }
-
-  // 2. Try riders in backend (in case backend table is named riders)
-  try {
-    const { data: riderData, error: riderErr } = await withSkewRetry(
-      () => supabase.from('riders').select('*'),
-      2,
-      400
-    );
-
-    if (!riderErr && riderData && riderData.length > 0) {
-      const normalized = riderData.map(normalizeDeliveryPartner);
-      saveLocalPartners(normalized);
-      return normalized;
-    }
-  } catch (err) {
-    console.warn('Backend riders query failed:', err);
-  }
-
-  // 3. Fallback to local store
-  return getLocalPartners();
-}
-
-/**
- * Save / update delivery partner
- */
-export async function saveDeliveryPartner(partner: Partial<DeliveryPartner> & { name: string; phone: string }): Promise<DeliveryPartner> {
-  const isNew = !partner.id;
-  const partnerId = partner.id || `dp-${Date.now()}`;
-  const record: DeliveryPartner = {
-    id: partnerId,
-    name: partner.name,
-    phone: partner.phone,
-    vehicle_type: partner.vehicle_type || 'bike',
-    vehicle_number: partner.vehicle_number || '',
-    is_active: partner.is_active !== undefined ? partner.is_active : true,
-    rating: partner.rating || 5.0,
-    total_completed: partner.total_completed || 0,
-    current_active_orders: partner.current_active_orders || 0,
-    avatar_url: partner.avatar_url || null,
-    created_at: partner.created_at || new Date().toISOString(),
-  };
-
-  try {
-    const { data, error } = await supabase
-      .from('delivery_partners')
-      .upsert(record)
-      .select()
-      .single();
-
-    if (!error && data) {
-      // Sync local
-      const local = getLocalPartners();
-      const idx = local.findIndex((p) => p.id === record.id);
-      if (idx >= 0) local[idx] = data as DeliveryPartner;
-      else local.push(data as DeliveryPartner);
-      saveLocalPartners(local);
-      return data as DeliveryPartner;
-    }
-  } catch (e) {
-    console.warn('Supabase partner save fallback to local:', e);
-  }
-
-  // Fallback local update
-  const local = getLocalPartners();
-  const idx = local.findIndex((p) => p.id === record.id);
-  if (idx >= 0) {
-    local[idx] = { ...local[idx], ...record };
-  } else {
-    local.push(record);
-  }
-  saveLocalPartners(local);
-  return record;
-}
-
-/**
- * Toggle Partner active state
- */
-export async function togglePartnerActiveStatus(partnerId: string, isActive: boolean): Promise<void> {
-  try {
-    await supabase.from('delivery_partners').update({ is_active: isActive }).eq('id', partnerId);
-  } catch {}
-  const local = getLocalPartners();
-  const target = local.find((p) => p.id === partnerId);
-  if (target) {
-    target.is_active = isActive;
-    saveLocalPartners(local);
-  }
-}
-
-/**
- * Delete a delivery partner
- */
-export async function deleteDeliveryPartner(partnerId: string): Promise<void> {
-  try {
-    await supabase.from('delivery_partners').delete().eq('id', partnerId);
-  } catch (e) {
-    console.warn('Supabase partner delete fallback:', e);
-  }
-  const local = getLocalPartners();
-  const filtered = local.filter((p) => p.id !== partnerId);
-  saveLocalPartners(filtered);
-}
-
-/**
- * Clear all delivery partners
- */
-export async function clearAllDeliveryPartners(): Promise<void> {
-  try {
-    await supabase.from('delivery_partners').delete().neq('id', '');
-  } catch (e) {
-    console.warn('Supabase partners clear all fallback:', e);
-  }
-  saveLocalPartners([]);
-}
-
-/**
- * Fetch delivery record for an order and load rider details from backend
+ * Fetches the delivery record for a specific order from Supabase.
  */
 export async function fetchDeliveryByOrderId(orderId: string): Promise<Delivery | null> {
-  const localDeliveries = getLocalDeliveries();
-  const local = localDeliveries[orderId];
+  if (!orderId) return null;
 
-  try {
-    // 1. Attempt embedded join query first
-    const { data, error } = await withSkewRetry(
-      () =>
-        supabase
-          .from('deliveries')
-          .select('*, delivery_partner:delivery_partners(*)')
-          .eq('order_id', orderId)
-          .maybeSingle(),
-      2,
-      300
-    );
+  const { data, error } = await withSkewRetry(
+    () =>
+      supabase
+        .from('deliveries')
+        .select(DELIVERY_COLUMNS)
+        .eq('order_id', orderId)
+        .order('updated_at', { ascending: false })
+        .limit(1)
+        .maybeSingle(),
+    2,
+    400
+  );
 
-    if (!error && data) {
-      const delivery = data as Delivery;
-      if (delivery.delivery_partner) {
-        delivery.delivery_partner = normalizeDeliveryPartner(delivery.delivery_partner);
-      } else {
-        const partnerId = delivery.delivery_partner_id || (delivery as any).rider_id;
-        if (partnerId) {
-          const rider = await fetchRiderById(partnerId);
-          delivery.delivery_partner = rider;
-        } else if (local?.delivery_partner_id || local?.delivery_partner) {
-          delivery.delivery_partner_id = local.delivery_partner_id;
-          delivery.delivery_partner = local.delivery_partner;
-        }
-      }
-      return delivery;
-    }
-
-    // 2. Direct select on deliveries table if join or FK failed
-    const { data: rawDel, error: rawErr } = await withSkewRetry(
-      () =>
-        supabase
-          .from('deliveries')
-          .select('*')
-          .eq('order_id', orderId)
-          .maybeSingle(),
-      2,
-      300
-    );
-
-    if (!rawErr && rawDel) {
-      const delivery = rawDel as Delivery;
-      const partnerId = delivery.delivery_partner_id || (delivery as any).rider_id;
-      if (partnerId) {
-        const rider = await fetchRiderById(partnerId);
-        delivery.delivery_partner = rider;
-      } else if (local?.delivery_partner_id || local?.delivery_partner) {
-        delivery.delivery_partner_id = local.delivery_partner_id;
-        delivery.delivery_partner = local.delivery_partner;
-      }
-      return delivery;
-    }
-  } catch (e) {
-    console.warn('Backend delivery lookup error:', e);
+  if (error) {
+    throw new Error(formatErrorMessage(error, 'Failed to load delivery record'));
   }
 
-  if (local) {
-    const partnerId = local.delivery_partner_id || (local as any).rider_id;
-    if (partnerId && !local.delivery_partner) {
-      const rider = await fetchRiderById(partnerId);
-      local.delivery_partner = rider;
-    }
-    return local;
+  if (!data) return null;
+
+  let partner: DeliveryPartner | null = null;
+  if (data.delivery_partner_id) {
+    partner = await fetchRiderById(String(data.delivery_partner_id)).catch(() => null);
   }
 
-  return null;
+  const delivery = normalizeDelivery(data);
+  delivery.delivery_partner = partner;
+  return delivery;
 }
 
 /**
- * Create or assign delivery partner to order
+ * Assigns a delivery partner strictly via the `assign_rider` database RPC.
+ * The RPC assigns the rider, marks the rider busy, generates the delivery OTP, and logs tracking.
  */
 export async function assignDeliveryPartner(
   orderId: string,
@@ -431,516 +320,258 @@ export async function assignDeliveryPartner(
   estimatedMinutes = 30,
   notes?: string
 ): Promise<Delivery> {
-  const nowIso = new Date().toISOString();
-  const estimatedDeliveryAt = new Date(Date.now() + estimatedMinutes * 60000).toISOString();
-  
-  // Fetch rider details from backend
-  const partner = await fetchRiderById(partnerId);
-
-  const deliveryData: Delivery = {
-    id: `del-${orderId}`,
-    order_id: orderId,
-    delivery_partner_id: partnerId,
-    delivery_partner: partner || null,
-    status: 'assigned',
-    assigned_at: nowIso,
-    estimated_delivery_at: estimatedDeliveryAt,
-    delivery_notes: notes || null,
-    created_at: nowIso,
-    updated_at: nowIso,
-  };
-
-  try {
-    const dbPayload = {
-      order_id: orderId,
-      delivery_partner_id: partnerId,
-      status: 'assigned',
-      estimated_delivery_at: estimatedDeliveryAt,
-      delivery_notes: notes || null,
-      updated_at: nowIso,
-    };
-
-    // Check if record exists for this order
-    const { data: existing } = await supabase
-      .from('deliveries')
-      .select('id')
-      .eq('order_id', orderId)
-      .maybeSingle();
-
-    if (existing?.id) {
-      await supabase
-        .from('deliveries')
-        .update(dbPayload)
-        .eq('id', existing.id);
-      deliveryData.id = existing.id;
-    } else {
-      const { data: insData, error: insErr } = await supabase
-        .from('deliveries')
-        .insert({ id: deliveryData.id, ...dbPayload })
-        .select('id')
-        .maybeSingle();
-
-      if (insErr) {
-        // Fallback without explicit id
-        const { data: insData2 } = await supabase
-          .from('deliveries')
-          .insert(dbPayload)
-          .select('id')
-          .maybeSingle();
-        if (insData2?.id) deliveryData.id = insData2.id;
-      } else if (insData?.id) {
-        deliveryData.id = insData.id;
-      }
-    }
-  } catch (e) {
-    console.warn('Supabase delivery upsert fallback:', e);
+  if (!orderId || !partnerId) {
+    throw new Error('Order ID and delivery partner are required.');
   }
 
-  saveLocalDelivery(deliveryData);
-
-  // Trigger instantaneous cross-component and cross-tab synchronization
-  try {
-    window.dispatchEvent(
-      new CustomEvent('rider_assigned', { detail: { orderId, partnerId, delivery: deliveryData } })
-    );
-    window.dispatchEvent(new Event('storage'));
-  } catch {
-    // Non-fatal
-  }
-
-  // Add timeline tracking event
-  await logTrackingEvent({
-    order_id: orderId,
-    delivery_id: deliveryData.id,
-    stage: 'assigned',
-    title: 'Delivery Partner Assigned',
-    description: `Assigned to ${partner?.name || 'Rider'} (${partner?.phone || 'Contact available'}). Estimated delivery in ${estimatedMinutes} mins.`,
-    customer_message: `Assigned to ${partner?.name || 'delivery partner'} (${partner?.phone || 'Contact'})`,
-    actor: 'admin',
+  const { error } = await supabase.rpc('assign_rider', {
+    p_order_id: orderId,
+    p_partner_id: partnerId,
+    p_estimated_minutes: Math.max(1, Math.round(Number(estimatedMinutes) || 30)),
+    p_notes: notes?.trim() || null,
   });
 
-  return deliveryData;
+  if (error) {
+    throw new Error(formatErrorMessage(error, 'Failed to assign delivery partner'));
+  }
+
+  const updated = await fetchDeliveryByOrderId(orderId);
+  if (!updated) {
+    throw new Error('Rider was assigned, but the updated delivery record could not be loaded.');
+  }
+
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent('rider_assigned', {
+        detail: { orderId, partnerId, delivery: updated },
+      })
+    );
+  }
+
+  return updated;
 }
 
 /**
- * Automatically finds the nearest / best available rider from backend and assigns to order
+ * Auto-selects the active delivery partner with the fewest active orders (then highest rating)
+ * and calls `assign_rider` RPC.
  */
 export async function autoAssignNearestDeliveryPartner(
   orderId: string,
-  estimatedMinutes = 25
-): Promise<{ success: boolean; delivery?: Delivery; partner?: DeliveryPartner; message: string }> {
-  // 1. Fetch available partners from backend (Supabase or local sync)
+  estimatedMinutes = 30
+): Promise<{ success: boolean; delivery?: Delivery; partner?: DeliveryPartner; message?: string }> {
   const partners = await fetchDeliveryPartners();
+  const activePartners = partners.filter((p) => p.is_active);
 
-  if (!partners || partners.length === 0) {
+  if (activePartners.length === 0) {
     return {
       success: false,
-      message: 'No delivery partners found in the system. Please add delivery partners first in the Delivery Fleet tab.',
+      message: 'No active delivery partners are currently available.',
     };
   }
 
-  // Filter active partners
-  const activePartners = partners.filter((p) => p.is_active !== false);
-  const candidatePool = activePartners.length > 0 ? activePartners : partners;
-
-  // Rank / pick nearest available candidate:
-  // Preference: lowest current_active_orders, then highest rating, then total_completed
-  const selectedPartner = [...candidatePool].sort((a, b) => {
+  activePartners.sort((a, b) => {
     const aActive = a.current_active_orders || 0;
     const bActive = b.current_active_orders || 0;
-    if (aActive !== bActive) return aActive - bActive; // least busy rider first
-    const aRating = a.rating || 5.0;
-    const bRating = b.rating || 5.0;
-    if (bRating !== aRating) return bRating - aRating; // higher rated rider first
-    return (b.total_completed || 0) - (a.total_completed || 0);
-  })[0];
+    if (aActive !== bActive) return aActive - bActive;
+    return (b.rating || 0) - (a.rating || 0);
+  });
 
-  if (!selectedPartner) {
-    return {
-      success: false,
-      message: 'Could not select an available delivery partner.',
-    };
-  }
-
-  // 2. Assign via backend
+  const chosen = activePartners[0];
   const delivery = await assignDeliveryPartner(
     orderId,
-    selectedPartner.id,
+    chosen.id,
     estimatedMinutes,
-    `Auto-dispatched to nearest available partner (${selectedPartner.name})`
+    'Auto-assigned to available rider'
   );
 
   return {
     success: true,
     delivery,
-    partner: selectedPartner,
-    message: `Automatically assigned nearest rider: ${selectedPartner.name} (${selectedPartner.phone || selectedPartner.vehicle_type})`,
+    partner: delivery.delivery_partner || chosen,
   };
 }
 
 /**
- * Update delivery progression and synchronize with order status & customer timeline
+ * Verifies a delivery OTP via `verify_delivery_otp(p_delivery_id, p_otp)` RPC.
+ * Throws "Invalid OTP" when the RPC returns false.
+ */
+export async function verifyDeliveryOtp(deliveryId: string, otp: string): Promise<boolean> {
+  const cleanId = (deliveryId || '').trim();
+  const cleanOtp = (otp || '').trim();
+
+  if (!cleanId || !cleanOtp) {
+    throw new Error('Delivery ID and OTP are required.');
+  }
+
+  const { data, error } = await supabase.rpc('verify_delivery_otp', {
+    p_delivery_id: cleanId,
+    p_otp: cleanOtp,
+  });
+
+  if (error) {
+    throw new Error(formatErrorMessage(error, 'Failed to verify OTP'));
+  }
+
+  if (!data) {
+    throw new Error('Invalid OTP');
+  }
+
+  return true;
+}
+
+/**
+ * Updates a delivery row using only valid database statuses:
+ * unassigned, assigned, in_transit, delivered, failed.
+ *
+ * For marking delivered:
+ * - Supply `options.otp` to verify via `verify_delivery_otp` RPC (throws "Invalid OTP" on failure).
+ * - Or supply `options.adminOverride: true` (admin/super_admin only) to call `update_order_status('delivered')`.
  */
 export async function updateDeliveryStatus(
   orderId: string,
-  newDeliveryStatus: DeliveryStatus,
-  extra?: {
-    locationName?: string;
-    proofOfDelivery?: ProofOfDelivery;
+  newStatus: DeliveryStatus,
+  options?: {
+    otp?: string;
+    adminOverride?: boolean;
+    notes?: string;
+    proof?: ProofOfDelivery;
     failureReason?: string;
     failureAction?: 'reschedule' | 'return_to_store' | 'refund';
-    notes?: string;
+    deliveryId?: string;
   }
 ): Promise<Delivery> {
+  if (!ALLOWED_DELIVERY_STATUSES.includes(newStatus)) {
+    throw new Error(`Invalid delivery status: ${newStatus}`);
+  }
+
   const nowIso = new Date().toISOString();
-  let existing = await fetchDeliveryByOrderId(orderId);
+  const existing = await fetchDeliveryByOrderId(orderId);
+  const deliveryId = options?.deliveryId || existing?.id;
 
-  if (!existing) {
-    existing = {
-      id: `del-${orderId}`,
-      order_id: orderId,
-      status: newDeliveryStatus,
-      created_at: nowIso,
-      updated_at: nowIso,
-    };
-  }
-
-  existing.status = newDeliveryStatus;
-  existing.updated_at = nowIso;
-
-  let customerMsg = '';
-  let eventTitle = '';
-  let eventDesc = '';
-  let correspondingOrderStatus: OrderStatus | null = null;
-
-  switch (newDeliveryStatus) {
-    case 'picked_up':
-      existing.picked_up_at = nowIso;
-      customerMsg = 'Order picked up';
-      eventTitle = 'Order Picked Up by Partner';
-      eventDesc = 'Delivery partner has picked up the packed parcel from warehouse.';
-      correspondingOrderStatus = 'shipped';
-      break;
-
-    case 'out_for_delivery':
-      existing.out_for_delivery_at = nowIso;
-      customerMsg = 'Your order is on the way';
-      eventTitle = 'Out for Delivery';
-      eventDesc = 'Rider is en route to customer destination.';
-      correspondingOrderStatus = 'shipped';
-      break;
-
-    case 'near_destination':
-      existing.near_destination_at = nowIso;
-      customerMsg = 'Your delivery partner is nearby';
-      eventTitle = 'Rider Nearby (Arriving Soon)';
-      eventDesc = `Delivery partner has entered customer drop zone${extra?.locationName ? ` near ${extra.locationName}` : ''}.`;
-      correspondingOrderStatus = 'shipped';
-      break;
-
-    case 'delivered':
-      existing.delivered_at = nowIso;
-      if (extra?.proofOfDelivery) {
-        existing.proof_of_delivery = extra.proofOfDelivery;
+  if (newStatus === 'delivered') {
+    if (options?.adminOverride) {
+      const { error } = await supabase.rpc('update_order_status', {
+        p_order_id: orderId,
+        p_new_status: 'delivered',
+      });
+      if (error) {
+        throw new Error(formatErrorMessage(error, 'Failed to override order delivery status'));
       }
-      customerMsg = 'Delivered';
-      eventTitle = 'Order Delivered Successfully';
-      eventDesc = `Delivered to ${extra?.proofOfDelivery?.recipient_name || 'Customer'}. POD verified via ${extra?.proofOfDelivery?.method?.toUpperCase() || 'standard confirmation'}.`;
-      correspondingOrderStatus = 'delivered';
-      break;
-
-    case 'failed':
-      existing.failure_reason = extra?.failureReason || 'Customer unavailable';
-      existing.failure_action = extra?.failureAction || 'reschedule';
-      customerMsg = `Delivery attempt failed: ${extra?.failureReason || 'Customer unavailable'}. Action: ${extra?.failureAction === 'refund' ? 'Refund initiated' : 'Rescheduling delivery'}.`;
-      eventTitle = 'Delivery Attempt Failed';
-      eventDesc = `Failure reason: ${existing.failure_reason}. Next step: ${existing.failure_action}.`;
-      correspondingOrderStatus = 'failed';
-      break;
-
-    case 'returned':
-      customerMsg = 'Order returned to store';
-      eventTitle = 'Parcel Returned to Warehouse';
-      eventDesc = 'Parcel restocked in warehouse inventory.';
-      correspondingOrderStatus = 'cancelled';
-      break;
-
-    default:
-      customerMsg = 'Delivery status updated';
-      eventTitle = 'Delivery Update';
-      eventDesc = `Status moved to ${newDeliveryStatus}`;
-  }
-
-  // Update Supabase if deliveries table exists
-  try {
-    const payload: any = {
-      status: newDeliveryStatus,
-      updated_at: nowIso,
-    };
-    if (existing.delivered_at) payload.delivered_at = existing.delivered_at;
-    if (extra?.notes) payload.delivery_notes = extra.notes;
-
-    await supabase.from('deliveries').update(payload).eq('order_id', orderId);
-  } catch (e) {
-    console.warn('Supabase delivery update error:', e);
-  }
-
-  // Also sync order status in orders table if needed
-  if (correspondingOrderStatus) {
-    try {
-      const orderPayload: any = {
-        status: correspondingOrderStatus,
-        updated_at: nowIso,
-      };
-      if (correspondingOrderStatus === 'shipped') orderPayload.shipped_at = nowIso;
-      if (correspondingOrderStatus === 'delivered') orderPayload.delivered_at = nowIso;
-
-      await supabase.from('orders').update(orderPayload).eq('id', orderId);
-    } catch (e) {
-      console.warn('Supabase order status sync error:', e);
+      if (deliveryId && (options?.proof || options?.notes)) {
+        const { error: delErr } = await supabase
+          .from('deliveries')
+          .update({
+            ...(options.proof ? { proof_of_delivery: options.proof } : {}),
+            ...(options.notes ? { delivery_notes: options.notes } : {}),
+            delivered_at: nowIso,
+            updated_at: nowIso,
+          })
+          .eq('id', deliveryId);
+        if (delErr) {
+          throw new Error(formatErrorMessage(delErr, 'Failed to save proof of delivery'));
+        }
+      }
+      const updated = await fetchDeliveryByOrderId(orderId);
+      if (!updated) {
+        throw new Error('Order marked delivered, but delivery record could not be reloaded.');
+      }
+      return updated;
     }
+
+    if (!deliveryId) {
+      throw new Error('No delivery record found for OTP verification.');
+    }
+    if (!options?.otp?.trim()) {
+      throw new Error('Customer OTP is required to mark this order as delivered.');
+    }
+
+    await verifyDeliveryOtp(deliveryId, options.otp);
+
+    if (options?.proof || options?.notes) {
+      const { error: delErr } = await supabase
+        .from('deliveries')
+        .update({
+          ...(options.proof ? { proof_of_delivery: options.proof } : {}),
+          ...(options.notes ? { delivery_notes: options.notes } : {}),
+          updated_at: nowIso,
+        })
+        .eq('id', deliveryId);
+      if (delErr) {
+        throw new Error(formatErrorMessage(delErr, 'Failed to save delivery notes or proof'));
+      }
+    }
+
+    const updated = await fetchDeliveryByOrderId(orderId);
+    if (!updated) {
+      throw new Error('OTP verified, but updated delivery record could not be loaded.');
+    }
+    return updated;
   }
 
-  saveLocalDelivery(existing);
+  if (!deliveryId) {
+    throw new Error('No delivery record found for this order.');
+  }
 
-  // Log tracking milestone
-  await logTrackingEvent({
-    order_id: orderId,
-    delivery_id: existing.id,
-    stage: newDeliveryStatus,
-    title: eventTitle,
-    description: eventDesc,
-    customer_message: customerMsg,
-    location_name: extra?.locationName || null,
-    actor: 'delivery_partner',
-  });
-
-  return existing;
-}
-
-/**
- * Log a tracking event (visible in Customer Tracking Timeline)
- */
-export async function logTrackingEvent(event: {
-  order_id: string;
-  delivery_id?: string | null;
-  stage: string;
-  title: string;
-  description: string;
-  customer_message: string;
-  actor: 'system' | 'admin' | 'delivery_partner' | 'customer';
-  location_name?: string | null;
-}): Promise<DeliveryTrackingEvent> {
-  const fullEvent: DeliveryTrackingEvent = {
-    id: `evt-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
-    order_id: event.order_id,
-    delivery_id: event.delivery_id || null,
-    stage: event.stage,
-    title: event.title,
-    description: event.description,
-    customer_message: event.customer_message,
-    actor: event.actor,
-    location_name: event.location_name || null,
-    created_at: new Date().toISOString(),
+  const updatePayload: Record<string, any> = {
+    status: newStatus,
+    updated_at: nowIso,
   };
 
-  try {
-    await supabase.from('delivery_tracking_events').insert(fullEvent);
-  } catch (e) {
-    // fallback
+  if (newStatus === 'in_transit') {
+    updatePayload.picked_up_at = existing?.picked_up_at || nowIso;
+  }
+  if (newStatus === 'failed') {
+    updatePayload.failure_reason = options?.failureReason || null;
+    updatePayload.failure_action = options?.failureAction || null;
+  }
+  if (options?.proof) {
+    updatePayload.proof_of_delivery = options.proof;
+  }
+  if (options?.notes !== undefined) {
+    updatePayload.delivery_notes = options.notes;
   }
 
-  saveLocalEvent(fullEvent);
-  return fullEvent;
+  const { data, error } = await supabase
+    .from('deliveries')
+    .update(updatePayload)
+    .eq('id', deliveryId)
+    .select(DELIVERY_COLUMNS)
+    .single();
+
+  if (error) {
+    throw new Error(formatErrorMessage(error, 'Failed to update delivery status'));
+  }
+
+  let partner = existing?.delivery_partner || null;
+  if (data.delivery_partner_id && (!partner || partner.id !== data.delivery_partner_id)) {
+    partner = await fetchRiderById(String(data.delivery_partner_id)).catch(() => null);
+  }
+
+  const updated = normalizeDelivery(data);
+  updated.delivery_partner = partner;
+  return updated;
 }
 
 /**
- * Fetch all tracking events for order
+ * Fetches tracking events strictly from the database.
  */
 export async function fetchTrackingEvents(orderId: string): Promise<DeliveryTrackingEvent[]> {
-  try {
-    const { data, error } = await withSkewRetry(
-      () =>
-        supabase
-          .from('delivery_tracking_events')
-          .select('*')
-          .eq('order_id', orderId)
-          .order('created_at', { ascending: false }),
-      2,
-      400
-    );
+  if (!orderId) return [];
 
-    if (!error && data && data.length > 0) {
-      return data as DeliveryTrackingEvent[];
-    }
-  } catch (e) {}
+  const { data, error } = await withSkewRetry(
+    () =>
+      supabase
+        .from('delivery_tracking_events')
+        .select('id, order_id, delivery_id, stage, title, description, customer_message, actor, location_name, created_at')
+        .eq('order_id', orderId)
+        .order('created_at', { ascending: true }),
+    2,
+    400
+  );
 
-  const local = getLocalEvents(orderId);
-  return local;
-}
+  if (error) {
+    throw new Error(formatErrorMessage(error, 'Failed to load tracking timeline'));
+  }
 
-/**
- * Record Proof of Delivery for an order and update delivery status
- */
-export async function saveProofOfDelivery(
-  orderId: string,
-  pod: ProofOfDelivery
-): Promise<Delivery> {
-  return updateDeliveryStatus(orderId, 'delivered', {
-    proofOfDelivery: pod,
-  });
-}
-
-/**
- * Record a failed delivery attempt and failure notes
- */
-export async function markDeliveryFailed(
-  orderId: string,
-  reason: string,
-  action: 'reschedule' | 'return_to_store' | 'refund' = 'reschedule',
-  notes?: string
-): Promise<Delivery> {
-  return updateDeliveryStatus(orderId, 'failed', {
-    failureReason: reason,
-    failureAction: action,
-    notes,
-  });
-}
-
-/**
- * Generates SQL migration script for Supabase Database
- */
-export function getLogisticsSchemaSQL(): string {
-  return `-- ==============================================================================
--- GIRIRAJ POWER WAREHOUSE - LOGISTICS & DELIVERY SCHEMA MIGRATION
--- Run this in your Supabase SQL Editor to enable real-time delivery tracking
--- ==============================================================================
-
--- 1. Delivery Partners Table
-CREATE TABLE IF NOT EXISTS public.delivery_partners (
-    id TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
-    phone TEXT NOT NULL,
-    vehicle_type TEXT DEFAULT 'bike',
-    vehicle_number TEXT,
-    is_active BOOLEAN DEFAULT true,
-    rating NUMERIC(3, 2) DEFAULT 5.0,
-    total_completed INTEGER DEFAULT 0,
-    avatar_url TEXT,
-    created_at TIMESTAMPTZ DEFAULT NOW(),
-    updated_at TIMESTAMPTZ DEFAULT NOW()
-);
-
--- 2. Deliveries Table (1 per order)
-CREATE TABLE IF NOT EXISTS public.deliveries (
-    id TEXT PRIMARY KEY,
-    order_id UUID REFERENCES public.orders(id) ON DELETE CASCADE,
-    delivery_partner_id TEXT REFERENCES public.delivery_partners(id) ON DELETE SET NULL,
-    status TEXT NOT NULL DEFAULT 'unassigned',
-    assigned_at TIMESTAMPTZ,
-    picked_up_at TIMESTAMPTZ,
-    out_for_delivery_at TIMESTAMPTZ,
-    near_destination_at TIMESTAMPTZ,
-    delivered_at TIMESTAMPTZ,
-    estimated_delivery_at TIMESTAMPTZ,
-    proof_of_delivery JSONB,
-    failure_reason TEXT,
-    failure_action TEXT,
-    delivery_notes TEXT,
-    created_at TIMESTAMPTZ DEFAULT NOW(),
-    updated_at TIMESTAMPTZ DEFAULT NOW()
-);
-
--- 3. Delivery Tracking Events Table (Customer timeline feed)
-CREATE TABLE IF NOT EXISTS public.delivery_tracking_events (
-    id TEXT PRIMARY KEY,
-    order_id UUID REFERENCES public.orders(id) ON DELETE CASCADE,
-    delivery_id TEXT REFERENCES public.deliveries(id) ON DELETE CASCADE,
-    stage TEXT NOT NULL,
-    title TEXT NOT NULL,
-    description TEXT,
-    customer_message TEXT NOT NULL,
-    actor TEXT DEFAULT 'admin',
-    location_name TEXT,
-    created_at TIMESTAMPTZ DEFAULT NOW()
-);
-
--- Indexes for lightning fast lookups
-CREATE INDEX IF NOT EXISTS idx_deliveries_order_id ON public.deliveries(order_id);
-CREATE INDEX IF NOT EXISTS idx_deliveries_status ON public.deliveries(status);
-CREATE INDEX IF NOT EXISTS idx_tracking_events_order_id ON public.delivery_tracking_events(order_id);
-
--- Enable Row Level Security (RLS) & Policies
-ALTER TABLE public.delivery_partners ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.deliveries ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.delivery_tracking_events ENABLE ROW LEVEL SECURITY;
-
-CREATE POLICY "Allow authenticated warehouse admins full access to delivery_partners"
-    ON public.delivery_partners FOR ALL TO authenticated USING (true) WITH CHECK (true);
-
-CREATE POLICY "Allow authenticated warehouse admins full access to deliveries"
-    ON public.deliveries FOR ALL TO authenticated USING (true) WITH CHECK (true);
-
-CREATE POLICY "Allow authenticated warehouse admins full access to tracking events"
-    ON public.delivery_tracking_events FOR ALL TO authenticated USING (true) WITH CHECK (true);
-
--- 4. Atomic Order Deletion RPC Function (Safely cleans child records and removes order)
-CREATE OR REPLACE FUNCTION public.delete_order(p_order_id UUID)
-RETURNS json
-LANGUAGE plpgsql
-SECURITY DEFINER
-AS $$
-DECLARE
-    v_deleted_count INT := 0;
-BEGIN
-    -- 1. Delete tracking events
-    DELETE FROM public.delivery_tracking_events WHERE order_id = p_order_id;
-    
-    -- 2. Delete deliveries
-    DELETE FROM public.deliveries WHERE order_id = p_order_id;
-    
-    -- 3. Delete reviews if table exists
-    BEGIN
-        DELETE FROM public.reviews WHERE order_id = p_order_id;
-    EXCEPTION WHEN undefined_table OR undefined_column THEN
-        -- Non-fatal
-    END;
-
-    -- 4. Delete order items
-    DELETE FROM public.order_items WHERE order_id = p_order_id;
-    
-    -- 5. Delete order from orders table
-    DELETE FROM public.orders WHERE id = p_order_id;
-    GET DIAGNOSTICS v_deleted_count = ROW_COUNT;
-    
-    IF v_deleted_count > 0 THEN
-        RETURN json_build_object('success', true, 'message', 'Order permanently deleted');
-    ELSE
-        RETURN json_build_object('success', false, 'message', 'Order not found or already deleted');
-    END IF;
-END;
-$$;
-
-GRANT EXECUTE ON FUNCTION public.delete_order(UUID) TO authenticated, anon;
-
--- Ensure RLS allows DELETE on orders and order_items
-DO $$ 
-BEGIN
-    IF NOT EXISTS (
-        SELECT 1 FROM pg_policies 
-        WHERE tablename = 'orders' AND policyname = 'Allow full delete access to orders'
-    ) THEN
-        CREATE POLICY "Allow full delete access to orders"
-            ON public.orders FOR DELETE TO authenticated, anon USING (true);
-    END IF;
-
-    IF NOT EXISTS (
-        SELECT 1 FROM pg_policies 
-        WHERE tablename = 'order_items' AND policyname = 'Allow full delete access to order_items'
-    ) THEN
-        CREATE POLICY "Allow full delete access to order_items"
-            ON public.order_items FOR DELETE TO authenticated, anon USING (true);
-    END IF;
-END $$;
-`;
+  return (data || []) as DeliveryTrackingEvent[];
 }

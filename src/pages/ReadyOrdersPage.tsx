@@ -5,7 +5,6 @@ import { Order, Delivery, DeliveryPartner } from '../types';
 import { fetchOrdersList, fetchOrderById } from '../services/orderService';
 import {
   fetchDeliveryPartners,
-  fetchDeliveryByOrderId,
   assignDeliveryPartner,
   fetchAllAssignedDeliveries,
 } from '../services/deliveryService';
@@ -16,6 +15,9 @@ import {
   formatTimeElapsed,
 } from '../utils/formatters';
 import { AssignPartnerModal } from '../components/AssignPartnerModal';
+import { OfflineBanner } from '../components/OfflineBanner';
+import { useToast } from '../context/ToastContext';
+import { formatErrorMessage } from '../utils/orderHelpers';
 import {
   Clock,
   Phone,
@@ -30,11 +32,13 @@ import {
 
 export const ReadyOrdersPage: React.FC = () => {
   const navigate = useNavigate();
+  const { showToast } = useToast();
   const [orders, setOrders] = useState<Order[]>([]);
   const [deliveries, setDeliveries] = useState<Record<string, Delivery>>({});
   const [, setPartners] = useState<DeliveryPartner[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [fromCache, setFromCache] = useState(false);
   const [assigningOrder, setAssigningOrder] = useState<Order | null>(null);
 
   const loadReadyOrders = useCallback(async (isSilent = false) => {
@@ -51,9 +55,10 @@ export const ReadyOrdersPage: React.FC = () => {
       // 2. Fetch active orders from database without restrictive status filtering
       // so orders where a rider was assigned (even in pending, confirmed, packing, packed) are fully loaded
       const orderRes = await fetchOrdersList({ pageSize: 500 });
+      setFromCache(orderRes.fromCache);
       let loadedOrders = orderRes.orders;
 
-      // 3. Check for any orders that have an assigned rider but were not in the initial order list
+      // Check for any orders that have an assigned rider but were not in the initial order list
       const loadedOrderIds = new Set(loadedOrders.map((o) => o.id));
       const missingAssignedIds = Object.keys(allDeliveriesMap).filter(
         (id) => !loadedOrderIds.has(id)
@@ -63,8 +68,7 @@ export const ReadyOrdersPage: React.FC = () => {
         const extraOrders = await Promise.all(
           missingAssignedIds.map(async (id) => {
             try {
-              const res = await fetchOrderById(id);
-              return res.order;
+              return await fetchOrderById(id);
             } catch {
               return null;
             }
@@ -150,10 +154,12 @@ export const ReadyOrdersPage: React.FC = () => {
       }));
 
       setAssigningOrder(null);
-      // Reload quietly to reflect any database updates
+      showToast('Delivery partner assigned.', 'success');
       loadReadyOrders(true);
-    } catch (err: any) {
-      alert(err.message || 'Failed to assign rider');
+    } catch (err) {
+      const msg = formatErrorMessage(err, 'Failed to assign rider');
+      showToast(msg, 'error');
+      throw err;
     }
   };
 
@@ -164,7 +170,7 @@ export const ReadyOrdersPage: React.FC = () => {
     if (st === 'delivered' || st === 'cancelled' || st === 'shipped') return false;
 
     const del = deliveries[order.id] || order.delivery;
-    if (del?.status === 'delivered' || del?.status === 'returned') return false;
+    if (del?.status === 'delivered' || del?.status === 'failed') return false;
 
     const isPacked = st === 'packed' || st === 'ready';
     const hasRider = Boolean(
@@ -181,6 +187,7 @@ export const ReadyOrdersPage: React.FC = () => {
 
   return (
     <div className="space-y-4">
+      <OfflineBanner visible={fromCache} />
       {/* Error Alert */}
       {error && (
         <div className="p-3.5 bg-rose-50 border border-rose-200 text-rose-800 text-xs sm:text-sm rounded-xl flex items-start gap-2.5">

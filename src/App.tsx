@@ -2,6 +2,7 @@ import React from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider } from './context/AuthContext';
 import { NotificationProvider } from './context/NotificationContext';
+import { ToastProvider } from './context/ToastContext';
 import { ProtectedRoute } from './components/ProtectedRoute';
 import { AdminLayout } from './components/AdminLayout';
 import { NewOrderAlertBanner } from './components/NewOrderAlertBanner';
@@ -31,10 +32,11 @@ export default function App() {
     <BrowserRouter>
       <AndroidBackManager />
       <AuthProvider>
-        <NotificationProvider>
-          {/* Always-on Global Real-Time New Order Pop-up Alert Banner */}
-          <NewOrderAlertBanner />
-          <Routes>
+        <ToastProvider>
+          <NotificationProvider>
+            {/* Always-on Global Real-Time New Order Pop-up Alert Banner */}
+            <NewOrderAlertBanner />
+            <Routes>
             {/* Public Auth Screen */}
             <Route path="/login" element={<LoginPage />} />
 
@@ -197,7 +199,7 @@ export default function App() {
             <Route
               path="/delivery-partners"
               element={
-                <ProtectedRoute>
+                <ProtectedRoute allowedRoles={['admin', 'super_admin']}>
                   <AdminLayout>
                     <DeliveryPartnersPage />
                   </AdminLayout>
@@ -269,7 +271,8 @@ export default function App() {
             {/* Fallback */}
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
-        </NotificationProvider>
+          </NotificationProvider>
+        </ToastProvider>
       </AuthProvider>
     </BrowserRouter>
   );

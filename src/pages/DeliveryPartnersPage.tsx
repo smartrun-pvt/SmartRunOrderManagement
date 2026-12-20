@@ -3,17 +3,14 @@ import {
   Users,
   Plus,
   Phone,
-  Truck,
   Star,
-  CheckCircle2,
-  XCircle,
   Edit2,
-  Trash2,
+  UserX,
   Search,
   RefreshCw,
   X,
   Check,
-  Shield,
+  AlertCircle,
 } from 'lucide-react';
 import { DeliveryPartner } from '../types';
 import {
@@ -22,29 +19,37 @@ import {
   togglePartnerActiveStatus,
   deleteDeliveryPartner,
 } from '../services/deliveryService';
+import { useToast } from '../context/ToastContext';
+import { formatErrorMessage } from '../utils/orderHelpers';
 
 export const DeliveryPartnersPage: React.FC = () => {
+  const { showToast } = useToast();
   const [partners, setPartners] = useState<DeliveryPartner[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingPartner, setEditingPartner] = useState<DeliveryPartner | null>(null);
+  const [deactivatingPartner, setDeactivatingPartner] = useState<DeliveryPartner | null>(null);
 
   // Form State
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
-  const [vehicleType, setVehicleType] = useState<'bike' | 'scooter' | 'van' | 'truck'>('bike');
+  const [vehicleType, setVehicleType] = useState<DeliveryPartner['vehicle_type']>('bike');
   const [vehicleNumber, setVehicleNumber] = useState('');
   const [isActive, setIsActive] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const loadData = async () => {
     setIsLoading(true);
+    setLoadError(null);
     try {
       const list = await fetchDeliveryPartners();
       setPartners(list);
     } catch (err) {
-      console.error('Failed to load partners:', err);
+      const msg = formatErrorMessage(err, 'Failed to load delivery partners');
+      setLoadError(msg);
+      showToast(msg, 'error');
     } finally {
       setIsLoading(false);
     }
@@ -68,7 +73,7 @@ export const DeliveryPartnersPage: React.FC = () => {
     setEditingPartner(partner);
     setName(partner.name);
     setPhone(partner.phone);
-    setVehicleType(partner.vehicle_type as any);
+    setVehicleType(partner.vehicle_type);
     setVehicleNumber(partner.vehicle_number || '');
     setIsActive(partner.is_active);
     setIsModalOpen(true);
@@ -77,7 +82,7 @@ export const DeliveryPartnersPage: React.FC = () => {
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim() || !phone.trim()) {
-      alert('Name and Phone are required.');
+      showToast('Name and Phone are required.', 'error');
       return;
     }
 
@@ -88,10 +93,12 @@ export const DeliveryPartnersPage: React.FC = () => {
         name: name.trim(),
         phone: phone.trim(),
         vehicle_type: vehicleType,
-        vehicle_number: vehicleNumber.trim() || undefined,
+        vehicle_number: vehicleNumber.trim() || '',
         is_active: isActive,
-        rating: editingPartner?.rating || 5.0,
-        total_completed: editingPartner?.total_completed || 0,
+        rating: editingPartner?.rating ?? 5.0,
+        avatar_url: editingPartner?.avatar_url ?? null,
+        status: editingPartner?.status ?? null,
+        current_hub: editingPartner?.current_hub ?? null,
       });
 
       setPartners((prev) => {
@@ -101,9 +108,13 @@ export const DeliveryPartnersPage: React.FC = () => {
         return [saved, ...prev];
       });
 
+      showToast(
+        editingPartner ? 'Delivery partner updated.' : 'Delivery partner added.',
+        'success'
+      );
       setIsModalOpen(false);
-    } catch (err: any) {
-      alert(err.message || 'Failed to save delivery partner');
+    } catch (err) {
+      showToast(formatErrorMessage(err, 'Failed to save delivery partner'), 'error');
     } finally {
       setIsSubmitting(false);
     }
@@ -112,21 +123,28 @@ export const DeliveryPartnersPage: React.FC = () => {
   const handleToggleStatus = async (partner: DeliveryPartner) => {
     try {
       const updated = await togglePartnerActiveStatus(partner.id, !partner.is_active);
-      setPartners((prev) => prev.map((p) => (p.id === partner.id ? { ...p, is_active: !p.is_active } : p)));
-    } catch (err: any) {
-      alert(err.message || 'Failed to update partner status');
+      setPartners((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+      showToast(
+        updated.is_active ? `${updated.name} marked Active.` : `${updated.name} marked Inactive.`,
+        'success'
+      );
+    } catch (err) {
+      showToast(formatErrorMessage(err, 'Failed to update partner status'), 'error');
     }
   };
 
-  const handleDeletePartner = async (partner: DeliveryPartner) => {
-    if (!window.confirm(`Are you sure you want to remove delivery partner "${partner.name}" from the fleet?`)) {
-      return;
-    }
+  const handleConfirmDeactivate = async () => {
+    if (!deactivatingPartner) return;
+    setIsSubmitting(true);
     try {
-      await deleteDeliveryPartner(partner.id);
-      setPartners((prev) => prev.filter((p) => p.id !== partner.id));
-    } catch (err: any) {
-      alert(err.message || 'Failed to remove delivery partner');
+      const updated = await deleteDeliveryPartner(deactivatingPartner.id);
+      setPartners((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+      showToast(`${updated.name} deactivated.`, 'success');
+      setDeactivatingPartner(null);
+    } catch (err) {
+      showToast(formatErrorMessage(err, 'Failed to deactivate delivery partner'), 'error');
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -181,6 +199,20 @@ export const DeliveryPartnersPage: React.FC = () => {
         </div>
       </div>
 
+      {loadError && (
+        <div className="p-3.5 bg-rose-50 border border-rose-200 rounded-xl text-xs sm:text-sm text-rose-800 flex items-start gap-2.5">
+          <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+          <span className="flex-1">{loadError}</span>
+          <button
+            type="button"
+            onClick={loadData}
+            className="text-xs font-semibold underline text-rose-900 cursor-pointer"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
       {/* Partner Profiles Grid */}
       {isLoading ? (
         <div className="py-16 text-center text-slate-400 text-sm">Loading delivery fleet...</div>
@@ -191,7 +223,7 @@ export const DeliveryPartnersPage: React.FC = () => {
           </div>
           <h3 className="font-serif-display font-semibold text-slate-900 text-base">No partners found</h3>
           <p className="text-xs text-slate-500 mt-1">
-            Click &quot;Add Delivery Partner&quot; above to register your first rider.
+            Click &quot;Add Rider&quot; above to register your first delivery partner.
           </p>
         </div>
       ) : (
@@ -240,7 +272,7 @@ export const DeliveryPartnersPage: React.FC = () => {
                         : 'bg-slate-100 text-slate-500 border-slate-200 hover:bg-emerald-50 hover:text-emerald-800'
                     }`}
                   >
-                    {partner.is_active ? 'Active' : 'Offline'}
+                    {partner.is_active ? 'Active' : 'Inactive'}
                   </button>
                 </div>
 
@@ -264,9 +296,9 @@ export const DeliveryPartnersPage: React.FC = () => {
                   </div>
 
                   <div className="flex items-center justify-between">
-                    <span className="text-slate-500">Completed Trips:</span>
+                    <span className="text-slate-500">Active Orders:</span>
                     <span className="font-mono-code font-bold text-slate-900">
-                      {partner.total_completed} deliveries
+                      {partner.current_active_orders ?? 0} assigned
                     </span>
                   </div>
                 </div>
@@ -274,25 +306,59 @@ export const DeliveryPartnersPage: React.FC = () => {
 
               {/* Card Footer Actions */}
               <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
-                <button
-                  type="button"
-                  onClick={() => handleDeletePartner(partner)}
-                  className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-rose-600 hover:text-rose-750 hover:bg-rose-50 rounded-lg transition"
-                  title="Remove Rider from Fleet"
-                >
-                  <Trash2 className="w-3.5 h-3.5" /> Remove
-                </button>
+                {partner.is_active ? (
+                  <button
+                    type="button"
+                    onClick={() => setDeactivatingPartner(partner)}
+                    className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-rose-600 hover:text-rose-750 hover:bg-rose-50 rounded-lg transition cursor-pointer"
+                    title="Deactivate Rider"
+                  >
+                    <UserX className="w-3.5 h-3.5" /> Deactivate
+                  </button>
+                ) : (
+                  <span className="text-[11px] font-medium text-slate-400">Deactivated</span>
+                )}
 
                 <button
                   type="button"
                   onClick={() => handleOpenEdit(partner)}
-                  className="flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition"
+                  className="flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition cursor-pointer"
                 >
                   <Edit2 className="w-3.5 h-3.5" /> Edit Profile
                 </button>
               </div>
             </div>
           ))}
+        </div>
+      )}
+
+      {/* Deactivate Confirmation Modal */}
+      {deactivatingPartner && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl max-w-sm w-full p-5 space-y-4">
+            <h3 className="font-semibold text-slate-900 text-base">Deactivate Delivery Partner</h3>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Deactivate <span className="font-semibold text-slate-900">{deactivatingPartner.name}</span>? They will no longer appear as available for new assignments. Past delivery records stay intact.
+            </p>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setDeactivatingPartner(null)}
+                disabled={isSubmitting}
+                className="px-4 py-2 text-xs font-medium text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-lg transition cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDeactivate}
+                disabled={isSubmitting}
+                className="px-4 py-2 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-lg transition disabled:opacity-50 cursor-pointer"
+              >
+                {isSubmitting ? 'Deactivating...' : 'Deactivate'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -310,7 +376,7 @@ export const DeliveryPartnersPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setIsModalOpen(false)}
-                className="p-1 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-200/60 transition"
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-200/60 transition cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -348,13 +414,14 @@ export const DeliveryPartnersPage: React.FC = () => {
                   <label className="block text-xs font-medium text-slate-700 mb-1">Vehicle Type</label>
                   <select
                     value={vehicleType}
-                    onChange={(e) => setVehicleType(e.target.value as any)}
+                    onChange={(e) => setVehicleType(e.target.value as DeliveryPartner['vehicle_type'])}
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-hidden bg-white"
                   >
                     <option value="bike">Motorcycle (Bike)</option>
                     <option value="scooter">Electric Scooter</option>
+                    <option value="auto">Auto</option>
                     <option value="van">Delivery Van</option>
-                    <option value="truck">Cargo Truck</option>
+                    <option value="tempo">Tempo</option>
                   </select>
                 </div>
 
@@ -387,14 +454,14 @@ export const DeliveryPartnersPage: React.FC = () => {
                   type="button"
                   onClick={() => setIsModalOpen(false)}
                   disabled={isSubmitting}
-                  className="px-4 py-2 text-xs font-medium text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg transition"
+                  className="px-4 py-2 text-xs font-medium text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg transition cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={isSubmitting}
-                  className="flex items-center gap-1.5 px-5 py-2 text-xs font-semibold text-white bg-cyan-700 hover:bg-cyan-800 rounded-lg shadow-xs transition disabled:opacity-50"
+                  className="flex items-center gap-1.5 px-5 py-2 text-xs font-semibold text-white bg-cyan-700 hover:bg-cyan-800 rounded-lg shadow-xs transition disabled:opacity-50 cursor-pointer"
                 >
                   <Check className="w-4 h-4" />
                   {isSubmitting ? 'Saving...' : 'Save Partner Profile'}

@@ -2,6 +2,10 @@ import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { supabase } from '../lib/supabaseClient';
 import { Delivery, Order, OrderItem } from '../types';
+import { markRefundCompletedRPC } from '../services/orderService';
+import { useAuth } from '../context/AuthContext';
+import { useToast } from '../context/ToastContext';
+import { formatErrorMessage } from '../utils/orderHelpers';
 import { formatCurrency, formatDateTime, formatShortId } from '../utils/formatters';
 import {
   Bike,
@@ -11,6 +15,7 @@ import {
   Package,
   Phone,
   Star,
+  CheckCircle2,
 } from 'lucide-react';
 
 interface HistoryOrderDetailViewProps {
@@ -18,6 +23,7 @@ interface HistoryOrderDetailViewProps {
   items: OrderItem[];
   delivery: Delivery | null;
   variant: 'delivered' | 'cancelled';
+  onOrderUpdated?: (updated: Order) => void;
 }
 
 const isSafeImageUrl = (url?: string | null): url is string => {
@@ -120,9 +126,26 @@ export const HistoryOrderDetailView: React.FC<HistoryOrderDetailViewProps> = ({
   items,
   delivery,
   variant,
+  onOrderUpdated,
 }) => {
+  const { canManageAdminActions } = useAuth();
+  const { showToast } = useToast();
+  const [refunding, setRefunding] = useState(false);
   const isDelivered = variant === 'delivered';
   const isCancelled = variant === 'cancelled';
+
+  const handleMarkRefundCompleted = async () => {
+    setRefunding(true);
+    try {
+      const updated = await markRefundCompletedRPC(order.id);
+      showToast('Refund marked completed.', 'success');
+      if (onOrderUpdated) onOrderUpdated(updated);
+    } catch (err) {
+      showToast(formatErrorMessage(err, 'Failed to mark refund completed'), 'error');
+    } finally {
+      setRefunding(false);
+    }
+  };
 
   const fullAddress = [
     order.address_line1,
@@ -518,13 +541,30 @@ export const HistoryOrderDetailView: React.FC<HistoryOrderDetailViewProps> = ({
 
       {/* Cancelled Status Tag: Red & White Rectangle matching Delivered/Shipped tag */}
       {isCancelled && (
-        <div className="pt-1">
+        <div className="pt-1 space-y-2.5">
           <div
             id="btn-cancelled-status-tag"
             className="w-full rounded-none bg-red-600 text-white font-bold text-sm tracking-wide py-3.5 px-4 border border-red-700/40 shadow-[0_1px_4px_rgba(15,23,42,0.06)] text-center select-none"
           >
             Canceled
           </div>
+          {canManageAdminActions && order.refund_status === 'pending' && (
+            <button
+              id="btn-mark-refund-completed"
+              type="button"
+              onClick={handleMarkRefundCompleted}
+              disabled={refunding}
+              className="w-full py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-sm flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-50"
+            >
+              <CheckCircle2 className="w-4 h-4" />
+              <span>{refunding ? 'Updating Refund...' : 'Mark Refund Completed'}</span>
+            </button>
+          )}
+          {order.refund_status === 'completed' && (
+            <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold text-center">
+              Refund Completed
+            </div>
+          )}
         </div>
       )}
 

@@ -13,6 +13,7 @@ import { Capacitor } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
 import { PushNotifications } from '@capacitor/push-notifications';
 import { useAuth } from './AuthContext';
+import { getRegisteredPushToken, setRegisteredPushToken } from '../utils/pushTokenStore';
 
 const PENDING_STATUS_VARIANTS = [
   'pending',
@@ -169,42 +170,48 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
             await PushNotifications.register();
 
             PushNotifications.addListener('registration', async (token) => {
-              console.log('[FCM] Push registration success, token:', token.value);
+              const tokenValue = (token?.value || '').trim();
+              if (!tokenValue) return;
+              setRegisteredPushToken(tokenValue);
               try {
-                // Save device token to Supabase device_tokens table if available
-                await supabase.from('device_tokens').upsert(
-                  {
-                    token: token.value,
-                    platform: 'android',
-                    updated_at: new Date().toISOString(),
-                  },
-                  { onConflict: 'token' }
-                );
+                const { error: regErr } = await supabase.rpc('register_push_token', {
+                  p_token: tokenValue,
+                  p_platform: 'android',
+                });
+                if (regErr) {
+                  console.warn('[FCM] register_push_token error:', regErr.message);
+                }
               } catch (err) {
-                console.warn('[FCM] Token persistence notice:', err);
+                console.warn('[FCM] register_push_token exception:', err);
               }
             });
 
             PushNotifications.addListener('pushNotificationReceived', (notification) => {
-              console.log('[FCM] Foreground push received:', notification);
               const data = notification.data || {};
-              const orderId = data.orderId || data.order_id || 'new';
+              const orderId = data.orderId || data.order_id;
+              if (!orderId) return;
               triggerNewOrderAlert({
-                id: orderId,
+                id: String(orderId),
                 status: 'pending',
-                recipient_name: notification.title || 'New Customer',
+                recipient_name: notification.title || 'New Order',
                 total_amount: data.amount ? parseFloat(data.amount) : 0,
-                city: data.city || 'Express Delivery',
+                city: data.city || '',
                 placed_at: new Date().toISOString(),
               } as Order);
             });
 
             PushNotifications.addListener('pushNotificationActionPerformed', (notification) => {
-              console.log('[FCM] Notification action performed:', notification);
               const data = notification.notification.data || {};
               const orderId = data.orderId || data.order_id;
               if (orderId && typeof window !== 'undefined') {
-                window.location.href = `/orders/${orderId}`;
+                window.location.assign(`/orders/${encodeURIComponent(String(orderId))}`);
+              }
+            });
+
+            LocalNotifications.addListener('localNotificationActionPerformed', (action) => {
+              const orderId = action.notification.extra?.orderId;
+              if (orderId && typeof window !== 'undefined') {
+                window.location.assign(`/orders/${encodeURIComponent(String(orderId))}`);
               }
             });
           } catch (pushErr) {
@@ -428,34 +435,37 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     [settings, dispatchBrowserNotification]
   );
 
-  // Test simulation helper
+  // Ensure push token registered before auth gets linked once user is authenticated
+  useEffect(() => {
+    if (!user || !isAdmin || !Capacitor.isNativePlatform()) return;
+    const token = getRegisteredPushToken();
+    if (!token) return;
+    supabase
+      .rpc('register_push_token', { p_token: token, p_platform: 'android' })
+      .then(({ error }) => {
+        if (error) {
+          console.warn('[FCM] Post-auth register_push_token error:', error.message);
+        }
+      });
+  }, [user?.id, isAdmin]);
+
+  // Sound / notification preview helper (does not touch the database)
   const testOrderNotification = () => {
-    const fakeOrder: Order = {
-      id: 'ord-' + Math.random().toString(36).substring(2, 9).toUpperCase(),
-      status: 'pending',
-      recipient_name: 'Rajesh Sharma (Test Order)',
-      recipient_phone: '+91 98765 43210',
-      address_line1: 'Flat 402, Sai Residency, Station Road',
-      city: 'Ahmedabad',
-      state: 'Gujarat',
-      pincode: '380001',
-      total_amount: 1450,
-      subtotal: 1450,
-      payment_method: 'UPI Online',
-      payment_status: 'paid',
-      placed_at: new Date().toISOString(),
-      item_count: 3,
-    };
+    enableAudioOnGesture();
+    playSoundEffect(settings.soundType, settings.volume);
 
-    triggerNewOrderAlert(fakeOrder);
-
-    // Also trigger browser notification for verification
     if (typeof window !== 'undefined' && 'Notification' in window) {
       if (Notification.permission === 'granted') {
         dispatchBrowserNotification(
-          fakeOrder,
-          '⚡ Test Order Alert Ringing',
-          'Rajesh Sharma • ₹1,450 • Ahmedabad (Browser Notification Active)'
+          {
+            id: 'preview',
+            status: 'pending',
+            recipient_name: 'SmartRun Alert Preview',
+            total_amount: 0,
+            city: '',
+          } as Order,
+          'SmartRun Alert Sound Preview',
+          'Notifications and audio alerts are configured on this device.'
         );
       } else if (Notification.permission === 'default') {
         requestDesktopPermission();
@@ -527,8 +537,10 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     };
 
     window.addEventListener('order-status-changed', handleStatusChanged);
+    window.addEventListener('order_status_updated', handleStatusChanged);
     return () => {
       window.removeEventListener('order-status-changed', handleStatusChanged);
+      window.removeEventListener('order_status_updated', handleStatusChanged);
     };
   }, []);
 
@@ -556,10 +568,9 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
 
         for (const o of data) {
           if (o?.id && !knownOrderIdsRef.current.has(o.id)) {
-            console.log('[Polling Fallback] New pending order found:', o.id);
             knownOrderIdsRef.current.add(o.id);
             triggerNewOrderAlert(o as Order);
-            break; // trigger one alert at a time
+            break;
           }
         }
       } catch (err) {
@@ -567,7 +578,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       } finally {
         isPollingRef.current = false;
       }
-    }, 12000); // Check every 12 seconds in background
+    }, 60000); // Check every 60 seconds in background
 
     return () => clearInterval(pollInterval);
   }, [user?.id, isAdmin, triggerNewOrderAlert]);

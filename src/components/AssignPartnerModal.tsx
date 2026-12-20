@@ -3,6 +3,9 @@ import { Link } from 'react-router-dom';
 import { X, UserPlus, Truck, Phone, Star, Clock, MapPin, Check, Plus } from 'lucide-react';
 import { DeliveryPartner } from '../types';
 import { fetchDeliveryPartners } from '../services/deliveryService';
+import { useAuth } from '../context/AuthContext';
+import { useToast } from '../context/ToastContext';
+import { formatErrorMessage } from '../utils/orderHelpers';
 
 interface AssignPartnerModalProps {
   isOpen: boolean;
@@ -21,6 +24,8 @@ export const AssignPartnerModal: React.FC<AssignPartnerModalProps> = ({
   onClose,
   onAssign,
 }) => {
+  const { canManageAdminActions } = useAuth();
+  const { showToast } = useToast();
   const [partners, setPartners] = useState<DeliveryPartner[]>([]);
   const [selectedPartnerId, setSelectedPartnerId] = useState(currentPartnerId || '');
   const [estimatedMinutes, setEstimatedMinutes] = useState(30);
@@ -35,21 +40,23 @@ export const AssignPartnerModal: React.FC<AssignPartnerModalProps> = ({
         .then((list) => {
           setPartners(list);
           if (!selectedPartnerId && list.length > 0) {
-            // Default to first active partner
             const firstActive = list.find((p) => p.is_active);
             if (firstActive) setSelectedPartnerId(firstActive.id);
           }
         })
+        .catch((err) => {
+          showToast(formatErrorMessage(err, 'Failed to load delivery partners'), 'error');
+        })
         .finally(() => setIsLoading(false));
     }
-  }, [isOpen]);
+  }, [isOpen, selectedPartnerId, showToast]);
 
   if (!isOpen) return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedPartnerId) {
-      alert('Please choose a delivery partner.');
+      showToast('Please choose a delivery partner.', 'warning');
       return;
     }
 
@@ -57,8 +64,8 @@ export const AssignPartnerModal: React.FC<AssignPartnerModalProps> = ({
     try {
       await onAssign(selectedPartnerId, estimatedMinutes, notes.trim() || undefined);
       onClose();
-    } catch (err: any) {
-      alert(err.message || 'Failed to assign delivery partner');
+    } catch (err) {
+      showToast(formatErrorMessage(err, 'Failed to assign delivery partner'), 'error');
     } finally {
       setIsSubmitting(false);
     }
@@ -100,13 +107,15 @@ export const AssignPartnerModal: React.FC<AssignPartnerModalProps> = ({
             ) : partners.length === 0 ? (
               <div className="py-4 px-3 text-center text-xs bg-slate-50 border border-slate-200 rounded-xl space-y-2">
                 <p className="text-slate-600">No delivery partners registered in fleet.</p>
-                <Link
-                  to="/delivery-partners"
-                  onClick={onClose}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg shadow-xs transition"
-                >
-                  <Plus className="w-3.5 h-3.5" /> Register Delivery Partner
-                </Link>
+                {canManageAdminActions && (
+                  <Link
+                    to="/delivery-partners"
+                    onClick={onClose}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg shadow-xs transition"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> Register Delivery Partner
+                  </Link>
+                )}
               </div>
             ) : (
               <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
@@ -159,7 +168,7 @@ export const AssignPartnerModal: React.FC<AssignPartnerModalProps> = ({
                       {/* Active load count */}
                       <div className="text-right">
                         <div className="text-[11px] font-mono-code text-slate-600">
-                          {partner.total_completed} trips
+                          {partner.current_active_orders ?? 0} active
                         </div>
                         {isSelected && (
                           <span className="inline-flex items-center text-[10px] font-bold text-cyan-700 mt-0.5">

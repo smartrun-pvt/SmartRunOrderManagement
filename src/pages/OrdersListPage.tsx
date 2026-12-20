@@ -7,11 +7,13 @@ import {
   updateOrderStatus,
   cancelOrderRPC,
 } from '../services/orderService';
+import { updateDeliveryStatus } from '../services/deliveryService';
 import {
   formatCurrency,
   formatTimeElapsed,
   formatShortId,
 } from '../utils/formatters';
+import { formatErrorMessage } from '../utils/orderHelpers';
 import {
   AlertCircle,
   Bell,
@@ -22,7 +24,11 @@ import {
   X,
 } from 'lucide-react';
 import { useNotifications } from '../context/NotificationContext';
+import { useAuth } from '../context/AuthContext';
+import { useToast } from '../context/ToastContext';
 import { useSwipeGesture } from '../hooks/useSwipeGesture';
+import { OfflineBanner } from '../components/OfflineBanner';
+import { OtpDeliveryModal } from '../components/OtpDeliveryModal';
 
 type OrderTab = 'to-pack' | 'on-the-way';
 
@@ -226,13 +232,17 @@ export const OrdersListPage: React.FC<OrdersListPageProps> = ({ defaultTab }) =>
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+  const [fromCache, setFromCache] = useState<boolean>(false);
   const [processingId, setProcessingId] = useState<string | null>(null);
   const [confirmRejectOrder, setConfirmRejectOrder] = useState<{
     id: string;
     shortId: string;
   } | null>(null);
+  const [otpOrder, setOtpOrder] = useState<Order | null>(null);
   const isFetchingRef = useRef(false);
 
+  const { canManageAdminActions } = useAuth();
+  const { showToast } = useToast();
   const {
     desktopPermissionState,
     requestDesktopPermission,
@@ -325,15 +335,17 @@ export const OrdersListPage: React.FC<OrdersListPageProps> = ({ defaultTab }) =>
         pageSize: 500,
       });
       setOrders(result.orders || []);
-    } catch (err: any) {
-      console.error('[OrdersListPage] Failed to load orders:', err);
-      setError(err?.message || 'Failed to load orders from database.');
+      setFromCache(result.fromCache);
+    } catch (err) {
+      const msg = formatErrorMessage(err, 'Failed to load orders from database.');
+      setError(msg);
+      if (!isSilent) showToast(msg, 'error');
     } finally {
       setLoading(false);
       setRefreshing(false);
       isFetchingRef.current = false;
     }
-  }, []);
+  }, [showToast]);
 
   useEffect(() => {
     loadOrders(false);
@@ -353,6 +365,7 @@ export const OrdersListPage: React.FC<OrdersListPageProps> = ({ defaultTab }) =>
     const handleNewOrderEvent = () => loadOrders(true);
     window.addEventListener('new-order-received', handleNewOrderEvent);
     window.addEventListener('order-status-changed', handleNewOrderEvent);
+    window.addEventListener('order_status_updated', handleNewOrderEvent);
 
     const pollInterval = setInterval(() => {
       loadOrders(true);
@@ -362,21 +375,25 @@ export const OrdersListPage: React.FC<OrdersListPageProps> = ({ defaultTab }) =>
       supabase.removeChannel(channel);
       window.removeEventListener('new-order-received', handleNewOrderEvent);
       window.removeEventListener('order-status-changed', handleNewOrderEvent);
+      window.removeEventListener('order_status_updated', handleNewOrderEvent);
       clearInterval(pollInterval);
     };
   }, [loadOrders]);
 
-  const handleStartPacking = async (orderId: string) => {
+  const handleStartPacking = async (order: Order) => {
     if (processingId) return;
-    setProcessingId(orderId);
+    setProcessingId(order.id);
     setError(null);
     try {
-      await updateOrderStatus(orderId, 'packing');
-      setOrders((prev) =>
-        prev.map((o) => (o.id === orderId ? { ...o, status: 'packing' } : o))
-      );
-    } catch (err: any) {
-      setError(err?.message || 'Failed to start packing order.');
+      const updated = await updateOrderStatus(order.id, 'packing', {
+        currentStatus: order.status,
+      });
+      setOrders((prev) => prev.map((o) => (o.id === order.id ? updated : o)));
+      showToast(`Order #${formatShortId(order.id)} moved to packing.`, 'success');
+    } catch (err) {
+      const msg = formatErrorMessage(err, 'Failed to start packing order.');
+      setError(msg);
+      showToast(msg, 'error');
     } finally {
       setProcessingId(null);
     }
@@ -389,31 +406,36 @@ export const OrdersListPage: React.FC<OrdersListPageProps> = ({ defaultTab }) =>
     setConfirmRejectOrder(null);
     setError(null);
     try {
-      await cancelOrderRPC(orderId, 'Rejected by store operator');
-      setOrders((prev) =>
-        prev.map((o) => (o.id === orderId ? { ...o, status: 'cancelled' } : o))
-      );
-    } catch (err: any) {
-      setError(err?.message || 'Failed to reject order.');
+      const updated = await cancelOrderRPC(orderId, 'Rejected by store operator');
+      setOrders((prev) => prev.map((o) => (o.id === orderId ? updated : o)));
+      showToast(`Order #${formatShortId(orderId)} cancelled.`, 'success');
+    } catch (err) {
+      const msg = formatErrorMessage(err, 'Failed to reject order.');
+      setError(msg);
+      showToast(msg, 'error');
     } finally {
       setProcessingId(null);
     }
   };
 
-  const handleMarkDelivered = async (orderId: string) => {
-    if (processingId) return;
-    setProcessingId(orderId);
-    setError(null);
-    try {
-      await updateOrderStatus(orderId, 'delivered');
-      setOrders((prev) =>
-        prev.map((o) => (o.id === orderId ? { ...o, status: 'delivered' } : o))
-      );
-    } catch (err: any) {
-      setError(err?.message || 'Failed to mark order as delivered.');
-    } finally {
-      setProcessingId(null);
-    }
+  const handleVerifyOtpDelivered = async (otp: string) => {
+    if (!otpOrder) return;
+    await updateDeliveryStatus(otpOrder.id, 'delivered', {
+      otp,
+      deliveryId: otpOrder.delivery?.id,
+    });
+    showToast(`Order #${formatShortId(otpOrder.id)} verified and delivered.`, 'success');
+    await loadOrders(true);
+  };
+
+  const handleAdminOverrideDelivered = async () => {
+    if (!otpOrder) return;
+    await updateDeliveryStatus(otpOrder.id, 'delivered', {
+      adminOverride: true,
+      deliveryId: otpOrder.delivery?.id,
+    });
+    showToast(`Order #${formatShortId(otpOrder.id)} marked delivered (Admin override).`, 'success');
+    await loadOrders(true);
   };
 
   const toPackOrders = orders.filter((o) => mapToTab(o) === 'to-pack');
@@ -530,6 +552,8 @@ export const OrdersListPage: React.FC<OrdersListPageProps> = ({ defaultTab }) =>
           </div>
         </div>
       )}
+
+      <OfflineBanner visible={fromCache} />
 
       {/* Error Banner */}
       {error && (
@@ -703,24 +727,28 @@ export const OrdersListPage: React.FC<OrdersListPageProps> = ({ defaultTab }) =>
                       </div>
 
                       {/* Split Action Buttons */}
-                      <div className="grid grid-cols-5 gap-2 pt-1 mt-auto">
-                        <button
-                          type="button"
-                          id={`btn-cancel-order-${order.id}`}
-                          disabled={isBusy}
-                          onClick={() => setConfirmRejectOrder({ id: order.id, shortId })}
-                          className="col-span-2 min-h-[48px] px-3 py-3 rounded-xl border-2 border-rose-500 text-rose-600 font-bold text-sm flex items-center justify-center gap-1.5 active:bg-rose-50 active:scale-[0.98] transition cursor-pointer disabled:opacity-50"
-                        >
-                          <X className="w-4 h-4 shrink-0 stroke-[2.5]" />
-                          <span>Reject</span>
-                        </button>
+                      <div className={canManageAdminActions ? 'grid grid-cols-5 gap-2 pt-1 mt-auto' : 'pt-1 mt-auto'}>
+                        {canManageAdminActions && (
+                          <button
+                            type="button"
+                            id={`btn-cancel-order-${order.id}`}
+                            disabled={isBusy}
+                            onClick={() => setConfirmRejectOrder({ id: order.id, shortId })}
+                            className="col-span-2 min-h-[48px] px-3 py-3 rounded-xl border-2 border-rose-500 text-rose-600 font-bold text-sm flex items-center justify-center gap-1.5 active:bg-rose-50 active:scale-[0.98] transition cursor-pointer disabled:opacity-50"
+                          >
+                            <X className="w-4 h-4 shrink-0 stroke-[2.5]" />
+                            <span>Reject</span>
+                          </button>
+                        )}
 
                         <button
                           type="button"
                           id={`btn-accept-order-${order.id}`}
                           disabled={isBusy}
-                          onClick={() => handleStartPacking(order.id)}
-                          className="col-span-3 min-h-[48px] px-3 py-3 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-bold text-sm shadow-md shadow-emerald-500/25 flex items-center justify-center gap-2 active:scale-[0.98] transition cursor-pointer disabled:opacity-50"
+                          onClick={() => handleStartPacking(order)}
+                          className={`${
+                            canManageAdminActions ? 'col-span-3' : 'w-full'
+                          } min-h-[48px] px-3 py-3 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-bold text-sm shadow-md shadow-emerald-500/25 flex items-center justify-center gap-2 active:scale-[0.98] transition cursor-pointer disabled:opacity-50`}
                         >
                           <Check className="w-5 h-5 shrink-0 stroke-[2.5]" />
                           <span>{isBusy ? 'Updating...' : 'Start Packing'}</span>
@@ -914,12 +942,12 @@ export const OrdersListPage: React.FC<OrdersListPageProps> = ({ defaultTab }) =>
                         <button
                           type="button"
                           disabled={isBusy}
-                          onClick={() => handleMarkDelivered(order.id)}
+                          onClick={() => setOtpOrder(order)}
                           className="flex-1 min-h-[48px] px-3 py-3 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-bold text-sm shadow-md shadow-emerald-500/25 flex items-center justify-center gap-1.5 active:scale-[0.98] transition cursor-pointer disabled:opacity-50"
                         >
                           <Check className="w-5 h-5 shrink-0 stroke-[2.5]" />
                           <span className="truncate">
-                            {isBusy ? 'Updating...' : 'Mark Done / Delivered'}
+                            {isBusy ? 'Updating...' : 'Mark Delivered (OTP)'}
                           </span>
                         </button>
                       </div>
@@ -972,6 +1000,17 @@ export const OrdersListPage: React.FC<OrdersListPageProps> = ({ defaultTab }) =>
             </div>
           </div>
         </div>
+      )}
+      {/* OTP Delivery Verification Modal */}
+      {otpOrder && (
+        <OtpDeliveryModal
+          isOpen={Boolean(otpOrder)}
+          orderId={otpOrder.id}
+          canAdminOverride={canManageAdminActions}
+          onClose={() => setOtpOrder(null)}
+          onVerifyOtp={handleVerifyOtpDelivered}
+          onAdminOverride={handleAdminOverrideDelivered}
+        />
       )}
     </div>
   );

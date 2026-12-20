@@ -1,12 +1,16 @@
 import React, { createContext, useContext, useEffect, useState, useRef, useCallback } from 'react';
 import { supabase } from '../lib/supabaseClient';
-import { AdminCheck } from '../types';
+import { AdminCheck, AdminRole } from '../types';
 import { checkAdminMembership } from '../utils/adminAuth';
+import { clearAdminLocalStorage, isPrivilegedRole } from '../utils/orderHelpers';
+import { getRegisteredPushToken, setRegisteredPushToken } from '../utils/pushTokenStore';
 
 interface AuthContextType {
   user: any | null;
   email: string | null;
   isAdmin: boolean;
+  role: AdminRole | null;
+  canManageAdminActions: boolean;
   adminCheck: AdminCheck | null;
   verificationError: string | null;
   loading: boolean;
@@ -24,6 +28,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [user, setUser] = useState<any | null>(null);
   const [email, setEmail] = useState<string | null>(null);
   const [isAdmin, setIsAdmin] = useState<boolean>(false);
+  const [role, setRole] = useState<AdminRole | null>(null);
   const [adminCheck, setAdminCheck] = useState<AdminCheck | null>(null);
   const [verificationError, setVerificationError] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
@@ -65,27 +70,28 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (result.kind === 'admin') {
         verifiedUserIdRef.current = userId;
         setIsAdmin(true);
+        setRole(result.role);
         setVerificationError(null);
         setLoading(false);
       } else if (result.kind === 'not_admin') {
         console.warn('[AuthContext] User is confirmed non-admin. Signing out.');
         verifiedUserIdRef.current = null;
         setIsAdmin(false);
+        setRole(null);
         setUser(null);
         setEmail(null);
         setVerificationError('This account does not have admin access.');
         setLoading(false);
-        // Clean sign out on confirmed non-admin
         await supabase.auth.signOut();
+        clearAdminLocalStorage();
       } else if (result.kind === 'error') {
         if (isSilent) {
-          // Keep active verified session untouched on transient background refresh network errors
           console.warn('[AuthContext] Background admin check error (keeping active view):', result.message);
           return result;
         }
-        // CRITICAL: Network/DB error must NOT sign out the user and must NOT assume not_admin.
         console.warn('[AuthContext] Admin verification error (retaining session for retry):', result.message);
         setIsAdmin(false);
+        setRole(null);
         setVerificationError(result.message);
         setLoading(false);
       }
@@ -103,6 +109,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setUser(null);
         setEmail(null);
         setIsAdmin(false);
+        setRole(null);
         setAdminCheck(null);
         setVerificationError(null);
         setLoading(false);
@@ -112,14 +119,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setUser(session.user);
       setEmail(session.user.email ?? null);
 
-      // Verify admin membership through public.admin_users RLS
       await performAdminCheck(session.user.id, options);
     },
     [performAdminCheck]
   );
 
   useEffect(() => {
-    // 1. Initial session check on mount via getSession()
     supabase.auth.getSession().then(({ data: { session } }) => {
       if (isMountedRef.current) {
         const isSameVerifiedUser =
@@ -128,14 +133,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     });
 
-    // 2. Listen to auth state changes without unmounting active pages on background refreshes
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((event, session) => {
       if (!isMountedRef.current) return;
 
       if (event === 'TOKEN_REFRESHED') {
-        // Silently refresh user object and background-verify without flashing spinner or resetting page
         handleSession(session, { silent: true });
       } else if (event === 'SIGNED_IN') {
         const isSameVerifiedUser =
@@ -154,9 +157,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, [handleSession]);
 
-  /**
-   * Expose retryAdminCheck to permit manual re-verification on network/DB failures
-   */
   const retryAdminCheck = useCallback(async (): Promise<AdminCheck> => {
     let targetUserId = user?.id;
     if (!targetUserId) {
@@ -213,7 +213,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         };
       }
 
-      // kind === 'error'
       return {
         success: false,
         error: `Verification error: ${checkResult.message}. Please retry.`,
@@ -289,14 +288,26 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const logout = async () => {
     seqRef.current++;
     verifiedUserIdRef.current = null;
+    const token = getRegisteredPushToken();
     try {
+      if (token) {
+        const { error: unregisterErr } = await supabase.rpc('unregister_push_token', {
+          p_token: token,
+        });
+        if (unregisterErr) {
+          console.warn('[AuthContext] unregister_push_token error:', unregisterErr.message);
+        }
+        setRegisteredPushToken(null);
+      }
       await supabase.auth.signOut();
     } catch (err) {
       console.error('Logout error:', err);
     } finally {
+      clearAdminLocalStorage();
       setUser(null);
       setEmail(null);
       setIsAdmin(false);
+      setRole(null);
       setAdminCheck(null);
       setVerificationError(null);
       setLoading(false);
@@ -309,6 +320,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         user,
         email,
         isAdmin,
+        role,
+        canManageAdminActions: isPrivilegedRole(role),
         adminCheck,
         verificationError,
         loading,

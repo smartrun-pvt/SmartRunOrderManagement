@@ -1,5 +1,6 @@
 import React from 'react';
 import { useNotifications } from '../context/NotificationContext';
+import { useToast } from '../context/ToastContext';
 import { SOUND_OPTIONS, SoundType } from '../utils/audioNotification';
 import {
   Volume2,
@@ -18,6 +19,7 @@ import {
 } from 'lucide-react';
 
 export const NotificationSettingsModal: React.FC = () => {
+  const { showToast } = useToast();
   const {
     settings,
     updateSettings,
@@ -47,7 +49,7 @@ export const NotificationSettingsModal: React.FC = () => {
     if (!settings.desktopNotifications) {
       const granted = await requestDesktopPermission();
       if (!granted && desktopPermissionState === 'denied') {
-        alert('Desktop notifications are blocked by your browser settings. Please enable notifications in your browser URL bar.');
+        showToast('Desktop notifications are blocked by your browser settings. Please enable notifications in your browser URL bar.', 'warning');
       }
     } else {
       updateSettings({ desktopNotifications: false });

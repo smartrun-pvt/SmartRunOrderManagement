@@ -2,14 +2,24 @@ import React, { useEffect, useState, useRef } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { supabase } from '../lib/supabaseClient';
 import { Order, OrderItem, Delivery } from '../types';
-import { fetchOrderById, updateOrderStatus } from '../services/orderService';
+import {
+  fetchOrderByIdWithMeta,
+  updateOrderStatus,
+  cancelOrderRPC,
+} from '../services/orderService';
 import {
   fetchDeliveryByOrderId,
   autoAssignNearestDeliveryPartner,
+  updateDeliveryStatus,
 } from '../services/deliveryService';
 import { PackingSlip } from '../components/PackingSlip';
 import { HistoryOrderDetailView } from '../components/HistoryOrderDetailView';
+import { OfflineBanner } from '../components/OfflineBanner';
+import { OtpDeliveryModal } from '../components/OtpDeliveryModal';
+import { useAuth } from '../context/AuthContext';
+import { useToast } from '../context/ToastContext';
 import { formatCurrency, formatDateTime, formatShortId } from '../utils/formatters';
+import { formatErrorMessage } from '../utils/orderHelpers';
 import {
   ArrowLeft,
   FileText,
@@ -21,10 +31,14 @@ import {
   Loader2,
   AlertCircle,
   RefreshCw,
+  KeyRound,
+  Ban,
 } from 'lucide-react';
 
 export const OrderDetailPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
+  const { canManageAdminActions } = useAuth();
+  const { showToast } = useToast();
 
   const [order, setOrder] = useState<Order | null>(null);
   const [items, setItems] = useState<OrderItem[]>([]);
@@ -33,6 +47,10 @@ export const OrderDetailPage: React.FC = () => {
   const [updating, setUpdating] = useState<boolean>(false);
   const [assigningRider, setAssigningRider] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+  const [fromCache, setFromCache] = useState<boolean>(false);
+  const [isOtpModalOpen, setIsOtpModalOpen] = useState<boolean>(false);
+  const [showCancelConfirm, setShowCancelConfirm] = useState<boolean>(false);
+  const [cancelReason, setCancelReason] = useState<string>('');
 
   // Camera Popup State
   const [isCameraOpen, setIsCameraOpen] = useState<boolean>(false);
@@ -85,16 +103,18 @@ export const OrderDetailPage: React.FC = () => {
     setError(null);
 
     try {
-      const [orderData, deliveryData] = await Promise.all([
-        fetchOrderById(id),
-        fetchDeliveryByOrderId(id),
-      ]);
-      setOrder(orderData.order);
-      setItems(orderData.items);
+      const { order: loadedOrder, fromCache: isCached } = await fetchOrderByIdWithMeta(id);
+      const deliveryData = isCached
+        ? loadedOrder.delivery || null
+        : await fetchDeliveryByOrderId(id).catch(() => loadedOrder.delivery || null);
+      setOrder(loadedOrder);
+      setItems(loadedOrder.order_items || []);
       setDelivery(deliveryData);
-    } catch (err: any) {
-      console.error('Error fetching order details:', err);
-      setError(err?.message || 'Failed to load order information.');
+      setFromCache(isCached);
+    } catch (err) {
+      const msg = formatErrorMessage(err, 'Failed to load order information.');
+      setError(msg);
+      showToast(msg, 'error');
     } finally {
       setLoading(false);
     }
@@ -205,24 +225,19 @@ export const OrderDetailPage: React.FC = () => {
     if (!order || !id) return;
     const canConfirm = items.length === 0 || items.every((it) => Boolean(checkedItemIds[it.id]));
     if (!canConfirm) {
-      alert('Please tick all order item checklist boxes before confirming packing.');
+      showToast('Please tick all order item checklist boxes before confirming packing.', 'warning');
       return;
     }
     setUpdating(true);
     try {
-      const updated = await updateOrderStatus(id, 'packed');
-      setOrder((prev) =>
-        prev
-          ? {
-              ...prev,
-              ...updated,
-              status: 'packed',
-              packed_at: new Date().toISOString(),
-            }
-          : updated
-      );
-    } catch (err: any) {
-      alert(err?.message || 'Failed to confirm packing.');
+      const updated = await updateOrderStatus(id, 'packed', {
+        currentStatus: order.status,
+      });
+      setOrder(updated);
+      setItems(updated.order_items || items);
+      showToast('Packing confirmed.', 'success');
+    } catch (err) {
+      showToast(formatErrorMessage(err, 'Failed to confirm packing.'), 'error');
     } finally {
       setUpdating(false);
     }
@@ -236,13 +251,50 @@ export const OrderDetailPage: React.FC = () => {
       const res = await autoAssignNearestDeliveryPartner(id, 25);
       if (res.success && res.delivery) {
         setDelivery(res.delivery);
+        showToast('Delivery partner assigned.', 'success');
       } else {
-        alert(res.message || 'Could not find an available rider to auto-assign.');
+        showToast(res.message || 'Could not find an available rider to auto-assign.', 'warning');
       }
-    } catch (err: any) {
-      alert(err?.message || 'Failed to auto-assign rider.');
+    } catch (err) {
+      showToast(formatErrorMessage(err, 'Failed to auto-assign rider.'), 'error');
     } finally {
       setAssigningRider(false);
+    }
+  };
+
+  const handleVerifyOtpDelivered = async (otp: string) => {
+    if (!id) return;
+    await updateDeliveryStatus(id, 'delivered', {
+      otp,
+      deliveryId: delivery?.id,
+    });
+    showToast('Delivery verified with OTP.', 'success');
+    await loadDetails();
+  };
+
+  const handleAdminOverrideDelivered = async () => {
+    if (!id) return;
+    await updateDeliveryStatus(id, 'delivered', {
+      adminOverride: true,
+      deliveryId: delivery?.id,
+    });
+    showToast('Order marked delivered (Admin override).', 'success');
+    await loadDetails();
+  };
+
+  const handleCancelOrder = async () => {
+    if (!id) return;
+    setUpdating(true);
+    try {
+      const updated = await cancelOrderRPC(id, cancelReason.trim() || 'Cancelled by admin');
+      setOrder(updated);
+      setShowCancelConfirm(false);
+      setCancelReason('');
+      showToast('Order cancelled.', 'success');
+    } catch (err) {
+      showToast(formatErrorMessage(err, 'Failed to cancel order.'), 'error');
+    } finally {
+      setUpdating(false);
     }
   };
 
@@ -289,6 +341,7 @@ export const OrderDetailPage: React.FC = () => {
         items={items}
         delivery={delivery}
         variant="cancelled"
+        onOrderUpdated={(updated) => setOrder(updated)}
       />
     );
   }
@@ -326,16 +379,13 @@ export const OrderDetailPage: React.FC = () => {
       completed: Boolean(delivery?.delivery_partner_id || delivery?.delivery_partner),
     },
     {
-      title: 'Dispatched / Out for Delivery',
+      title: 'Dispatched / In Transit',
       timestamp:
-        delivery?.out_for_delivery_at ||
         delivery?.picked_up_at ||
         order.shipped_at,
       completed:
         ['shipped', 'delivered'].includes(order.status) ||
-        ['out_for_delivery', 'near_destination', 'delivered'].includes(
-          delivery?.status as any
-        ),
+        ['in_transit', 'delivered'].includes(delivery?.status || ''),
     },
     {
       title: 'Delivery Done',
@@ -359,7 +409,8 @@ export const OrderDetailPage: React.FC = () => {
       {/* Phone Screen Optimized, Unboxed Layout */}
       <div className="max-w-md mx-auto py-2 sm:py-3 px-3.5 sm:px-4 text-slate-900 space-y-4 pb-20 font-sans">
         {/* Simple Back Navigation */}
-        <div>
+        <div className="space-y-2">
+          <OfflineBanner visible={fromCache} />
           <Link
             to="/orders"
             className="inline-flex items-center gap-1 text-xs text-slate-500 hover:text-slate-800 transition"
@@ -574,7 +625,7 @@ export const OrderDetailPage: React.FC = () => {
             type="button"
             onClick={handleAutoAssignRider}
             disabled={assigningRider || updating}
-            className="w-full py-3 px-4 rounded-xl text-sm font-bold text-slate-900 bg-amber-400 hover:bg-amber-500 active:scale-[0.99] transition cursor-pointer flex items-center justify-center gap-2"
+            className="w-full py-3 px-4 rounded-xl text-sm font-bold text-slate-900 bg-amber-400 hover:bg-amber-500 active:scale-[0.99] transition cursor-pointer flex items-center justify-center gap-2 disabled:opacity-50"
           >
             {assigningRider ? (
               <Loader2 className="w-4 h-4 animate-spin" />
@@ -583,6 +634,32 @@ export const OrderDetailPage: React.FC = () => {
             )}
             <span>Auto assign nearest rider</span>
           </button>
+
+          {['packed', 'shipped'].includes(order.status) && (
+            <button
+              type="button"
+              id="btn-detail-mark-delivered-otp"
+              onClick={() => setIsOtpModalOpen(true)}
+              disabled={updating || assigningRider}
+              className="w-full py-3 px-4 rounded-xl text-sm font-bold text-white bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] transition cursor-pointer flex items-center justify-center gap-2 disabled:opacity-50"
+            >
+              <KeyRound className="w-4 h-4" />
+              <span>Mark Delivered (Verify OTP)</span>
+            </button>
+          )}
+
+          {canManageAdminActions && !['delivered', 'cancelled'].includes(order.status) && (
+            <button
+              type="button"
+              id="btn-detail-cancel-order"
+              onClick={() => setShowCancelConfirm(true)}
+              disabled={updating || assigningRider}
+              className="w-full py-2.5 px-4 rounded-xl text-xs font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 transition cursor-pointer flex items-center justify-center gap-1.5 disabled:opacity-50"
+            >
+              <Ban className="w-4 h-4" />
+              <span>Cancel Order</span>
+            </button>
+          )}
         </div>
 
         {/* 6. Customer details, delivery address, and open in google map button */}
@@ -716,6 +793,57 @@ export const OrderDetailPage: React.FC = () => {
               {cameraError}
             </div>
           )}
+        </div>
+      )}
+
+      {/* OTP Delivery Verification Modal */}
+      {order && (
+        <OtpDeliveryModal
+          isOpen={isOtpModalOpen}
+          orderId={order.id}
+          canAdminOverride={canManageAdminActions}
+          onClose={() => setIsOtpModalOpen(false)}
+          onVerifyOtp={handleVerifyOtpDelivered}
+          onAdminOverride={handleAdminOverrideDelivered}
+        />
+      )}
+
+      {/* Admin Cancel Confirmation Modal */}
+      {showCancelConfirm && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl max-w-sm w-full p-5 space-y-4">
+            <h3 className="text-base font-bold text-slate-900">
+              Cancel Order #{formatShortId(order.id)}?
+            </h3>
+            <p className="text-xs text-slate-600">
+              This runs the server cancellation flow to restock items and update refund status.
+            </p>
+            <input
+              type="text"
+              value={cancelReason}
+              onChange={(e) => setCancelReason(e.target.value)}
+              placeholder="Reason for cancellation (optional)"
+              className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-rose-500/20 focus:border-rose-500"
+            />
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowCancelConfirm(false)}
+                disabled={updating}
+                className="px-4 py-2 text-xs font-medium text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
+              >
+                Keep Order
+              </button>
+              <button
+                type="button"
+                onClick={handleCancelOrder}
+                disabled={updating}
+                className="px-4 py-2 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-lg cursor-pointer disabled:opacity-50"
+              >
+                {updating ? 'Cancelling...' : 'Confirm Cancel'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

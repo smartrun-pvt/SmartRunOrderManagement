@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import { X, ShieldCheck, Camera, KeyRound, UserCheck, FileSignature, Check } from 'lucide-react';
 import { ProofOfDelivery } from '../types';
+import { useToast } from '../context/ToastContext';
+import { formatErrorMessage } from '../utils/orderHelpers';
 
 interface ProofOfDeliveryModalProps {
   isOpen: boolean;
@@ -17,6 +19,7 @@ export const ProofOfDeliveryModal: React.FC<ProofOfDeliveryModalProps> = ({
   onClose,
   onSubmit,
 }) => {
+  const { showToast } = useToast();
   const [method, setMethod] = useState<ProofOfDelivery['method']>('recipient_name');
   const [recipientName, setRecipientName] = useState(recipientDefaultName || '');
   const [otpCode, setOtpCode] = useState('');
@@ -30,7 +33,7 @@ export const ProofOfDeliveryModal: React.FC<ProofOfDeliveryModalProps> = ({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!recipientName.trim()) {
-      alert('Please provide the recipient name.');
+      showToast('Please provide the recipient name.', 'warning');
       return;
     }
 
@@ -46,8 +49,8 @@ export const ProofOfDeliveryModal: React.FC<ProofOfDeliveryModalProps> = ({
         collected_at: new Date().toISOString(),
       });
       onClose();
-    } catch (err: any) {
-      alert(err.message || 'Failed to record proof of delivery');
+    } catch (err) {
+      showToast(formatErrorMessage(err, 'Failed to record proof of delivery'), 'error');
     } finally {
       setIsSubmitting(false);
     }

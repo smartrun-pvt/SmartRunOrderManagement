@@ -15,7 +15,7 @@ import { BottomNavBar } from '../components/BottomNavBar';
 
 export const ProfilePage: React.FC = () => {
   const navigate = useNavigate();
-  const { user, email, logout } = useAuth();
+  const { user, email, role, logout } = useAuth();
 
   const [avatarImgError, setAvatarImgError] = useState(false);
   const [isSigningOut, setIsSigningOut] = useState(false);
@@ -30,11 +30,10 @@ export const ProfilePage: React.FC = () => {
     const targetEmail = user?.email || email || '';
     if (!targetEmail) return 'Smartrun Operator';
 
-    const prefix = targetEmail.split('@')[0]; // e.g. "mdnoor4860"
-    const withoutNumbers = prefix.replace(/[0-9]/g, '').trim(); // e.g. "mdnoor"
+    const prefix = targetEmail.split('@')[0];
+    const withoutNumbers = prefix.replace(/[0-9]/g, '').trim();
     const base = withoutNumbers.length >= 2 ? withoutNumbers : prefix;
 
-    // e.g. "john.doe" or "alex_smith"
     if (base.includes('.') || base.includes('_') || base.includes('-')) {
       return base
         .split(/[._-]+/)
@@ -43,16 +42,10 @@ export const ProfilePage: React.FC = () => {
         .join(' ');
     }
 
-    // e.g. "mdnoor" -> "Md Noor"
-    if (base.toLowerCase().startsWith('md') && base.length > 2) {
-      const rest = base.slice(2);
-      return `Md ${rest.charAt(0).toUpperCase() + rest.slice(1).toLowerCase()}`;
-    }
-
     return base.charAt(0).toUpperCase() + base.slice(1).toLowerCase();
   })();
 
-  const userEmail = user?.email || email || 'mdnoor4860@gmail.com';
+  const userEmail = user?.email || email || '';
 
   // Gmail avatar image URL if provided by Google OAuth
   const googleAvatarUrl =
@@ -61,8 +54,8 @@ export const ProfilePage: React.FC = () => {
     user?.photoURL ||
     null;
 
-  // Single initial for Gmail fallback avatar
-  const avatarInitial = displayName.charAt(0).toUpperCase() || 'M';
+  // Single initial for fallback avatar
+  const avatarInitial = displayName.charAt(0).toUpperCase() || 'O';
 
   const handleSignOut = async () => {
     setIsSigningOut(true);
@@ -155,17 +148,25 @@ export const ProfilePage: React.FC = () => {
             </h1>
 
             {/* Email Address with Blue Tick below name */}
-            <div className="flex items-center justify-center gap-1.5 mt-1 text-slate-600">
-              <span className="font-mono-code text-xs sm:text-sm text-slate-600 select-all">
-                {userEmail}
+            {userEmail && (
+              <div className="flex items-center justify-center gap-1.5 mt-1 text-slate-600">
+                <span className="font-mono-code text-xs sm:text-sm text-slate-600 select-all">
+                  {userEmail}
+                </span>
+                <span
+                  title="Verified Account"
+                  className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-blue-500 text-white shrink-0 shadow-2xs"
+                >
+                  <Check className="w-2.5 h-2.5 stroke-[3.5]" />
+                </span>
+              </div>
+            )}
+
+            {role && (
+              <span className="mt-2 inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold uppercase tracking-wider bg-slate-200 text-slate-700">
+                {role.replace('_', ' ')}
               </span>
-              <span
-                title="Verified Account"
-                className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-blue-500 text-white shrink-0 shadow-2xs"
-              >
-                <Check className="w-2.5 h-2.5 stroke-[3.5]" />
-              </span>
-            </div>
+            )}
           </div>
         </div>
       </div>
