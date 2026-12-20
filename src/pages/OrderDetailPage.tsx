@@ -10,31 +10,169 @@ import {
 import {
   fetchDeliveryByOrderId,
   autoAssignNearestDeliveryPartner,
-  updateDeliveryStatus,
 } from '../services/deliveryService';
 import { PackingSlip } from '../components/PackingSlip';
 import { HistoryOrderDetailView } from '../components/HistoryOrderDetailView';
 import { ToPackOrderDetailView } from '../components/ToPackOrderDetailView';
 import { OfflineBanner } from '../components/OfflineBanner';
-import { OtpDeliveryModal } from '../components/OtpDeliveryModal';
+import { OrderTrackingMap } from '../components/OrderTrackingMap';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
-import { formatCurrency, formatDateTime, formatShortId } from '../utils/formatters';
-import { formatErrorMessage } from '../utils/orderHelpers';
 import {
-  ArrowLeft,
+  formatCurrency,
+  formatShortDropLocation,
+  formatShortId,
+  getPaymentBadge,
+} from '../utils/formatters';
+import { formatErrorMessage, isOrderOnTheWay } from '../utils/orderHelpers';
+import {
+  ChevronLeft,
+  Package,
   FileText,
   CheckCircle2,
   Bike,
   MapPin,
+  Phone,
+  MessageCircle,
+  Star,
   Check,
   X,
   Loader2,
   AlertCircle,
   RefreshCw,
-  KeyRound,
   Ban,
 } from 'lucide-react';
+
+const isSafeImageUrl = (url?: string | null): url is string => {
+  if (!url || typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  return (
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('http://') ||
+    trimmed.startsWith('/')
+  );
+};
+
+const sanitizePhone = (phone?: string | null): string => {
+  if (!phone || typeof phone !== 'string') return '';
+  return phone.replace(/[^\d+]/g, '');
+};
+
+const getInitials = (name?: string | null): string => {
+  const cleaned = (name || '').trim();
+  if (!cleaned) return 'CU';
+  const parts = cleaned.split(/\s+/).filter(Boolean);
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+};
+
+const formatTrackingStepTime = (dateStr?: string | null): string => {
+  if (!dateStr) return 'Waiting...';
+  try {
+    const d = new Date(dateStr);
+    if (isNaN(d.getTime())) return dateStr;
+    const datePart = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    const timePart = d
+      .toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true })
+      .toLowerCase()
+      .replace(/\s+/g, '');
+    return `${datePart}, ${timePart}`;
+  } catch {
+    return dateStr;
+  }
+};
+
+const formatMetaDate = (dateStr?: string | null): string => {
+  if (!dateStr) return 'Pending';
+  try {
+    const d = new Date(dateStr);
+    if (isNaN(d.getTime())) return dateStr;
+    return d.toLocaleDateString('en-US', {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+    });
+  } catch {
+    return dateStr;
+  }
+};
+
+const formatMetaDateTime = (dateStr?: string | null): string => {
+  if (!dateStr) return 'Pending';
+  try {
+    const d = new Date(dateStr);
+    if (isNaN(d.getTime())) return dateStr;
+    const datePart = d.toLocaleDateString('en-US', {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+    });
+    const timePart = d.toLocaleTimeString('en-US', {
+      hour: 'numeric',
+      minute: '2-digit',
+      hour12: true,
+    });
+    return `${datePart}, ${timePart}`;
+  } catch {
+    return dateStr;
+  }
+};
+
+const OrderItemThumbnail: React.FC<{ src?: string | null; alt: string }> = ({ src, alt }) => {
+  const [failed, setFailed] = useState(false);
+
+  if (!isSafeImageUrl(src) || failed) {
+    return (
+      <div className="w-14 h-14 rounded-xl bg-slate-100 border border-slate-200/70 flex items-center justify-center shrink-0">
+        <Package className="w-5 h-5 text-slate-400" />
+      </div>
+    );
+  }
+
+  return (
+    <div className="w-14 h-14 rounded-xl bg-slate-100 border border-slate-200/70 overflow-hidden shrink-0">
+      <img
+        src={src}
+        alt={alt}
+        loading="lazy"
+        onError={() => setFailed(true)}
+        className="w-full h-full object-cover"
+      />
+    </div>
+  );
+};
+
+const DetailAvatarBox: React.FC<{
+  src?: string | null;
+  alt: string;
+  fallbackText: string;
+  isRider?: boolean;
+}> = ({ src, alt, fallbackText, isRider }) => {
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+
+  if (isSafeImageUrl(src) && !failed) {
+    return (
+      <div className="w-12 h-12 rounded-xl bg-slate-100 border border-slate-200/70 overflow-hidden shrink-0">
+        <img
+          src={src}
+          alt={alt}
+          onError={() => setFailed(true)}
+          className="w-full h-full object-cover"
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div className="w-12 h-12 rounded-xl bg-slate-100 border border-slate-200/70 flex items-center justify-center shrink-0 text-slate-700 font-semibold text-sm">
+      {isRider ? <Bike className="w-5 h-5 text-emerald-700" /> : fallbackText}
+    </div>
+  );
+};
 
 export const OrderDetailPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
@@ -49,7 +187,6 @@ export const OrderDetailPage: React.FC = () => {
   const [assigningRider, setAssigningRider] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [fromCache, setFromCache] = useState<boolean>(false);
-  const [isOtpModalOpen, setIsOtpModalOpen] = useState<boolean>(false);
   const [showCancelConfirm, setShowCancelConfirm] = useState<boolean>(false);
   const [cancelReason, setCancelReason] = useState<string>('');
 
@@ -100,6 +237,7 @@ export const OrderDetailPage: React.FC = () => {
 
   const loadDetails = async () => {
     if (!id) return;
+
     setLoading(true);
     setError(null);
 
@@ -263,26 +401,6 @@ export const OrderDetailPage: React.FC = () => {
     }
   };
 
-  const handleVerifyOtpDelivered = async (otp: string) => {
-    if (!id) return;
-    await updateDeliveryStatus(id, 'delivered', {
-      otp,
-      deliveryId: delivery?.id,
-    });
-    showToast('Delivery verified with OTP.', 'success');
-    await loadDetails();
-  };
-
-  const handleAdminOverrideDelivered = async () => {
-    if (!id) return;
-    await updateDeliveryStatus(id, 'delivered', {
-      adminOverride: true,
-      deliveryId: delivery?.id,
-    });
-    showToast('Order marked delivered (Admin override).', 'success');
-    await loadDetails();
-  };
-
   const handleCancelOrder = async () => {
     if (!id) return;
     setUpdating(true);
@@ -431,43 +549,163 @@ export const OrderDetailPage: React.FC = () => {
     .filter(Boolean)
     .join(', ');
 
-  const timelineSteps = [
+  const shortId = formatShortId(order.id);
+  const shortLocation = formatShortDropLocation(order);
+  const onTheWay = isOrderOnTheWay({ status: order.status, delivery });
+  const backTarget = onTheWay ? '/dispatch' : '/orders';
+
+  const rider = delivery?.delivery_partner || null;
+  const hasAssignedRider = Boolean(
+    rider || delivery?.delivery_partner_id
+  );
+  const safeRiderPhone = sanitizePhone(rider?.phone);
+  const safeCustomerPhone = sanitizePhone(order.recipient_phone);
+  const customerName = order.recipient_name || (order as any).customer_name || 'Customer';
+  const customerEmail =
+    (order as any).customer_email || (order as any).email || (order as any).recipient_email || '';
+  const paymentBadge = getPaymentBadge(order.payment_status);
+
+  const statusTagLabel = onTheWay
+    ? 'Order In Transit'
+    : order.status === 'packed'
+    ? 'Ready to Ship'
+    : order.status === 'packing'
+    ? 'Packing'
+    : order.status === 'shipped'
+    ? 'Shipped'
+    : 'In Progress';
+
+  const trackingSubLabel = onTheWay
+    ? 'Product in Transit'
+    : order.status === 'packed'
+    ? 'Packed & Waiting Pickup'
+    : order.status === 'packing'
+    ? 'Order Being Packed'
+    : 'Order Tracking Status';
+
+  const isPackagedDone =
+    Boolean(order.packed_at) ||
+    ['packed', 'shipped', 'delivered'].includes(normalizedStatus);
+  const isSentOutDone =
+    hasAssignedRider ||
+    ['shipped', 'delivered'].includes(normalizedStatus) ||
+    ['assigned', 'in_transit', 'delivered'].includes((delivery?.status || '').toLowerCase());
+  const isInTransitDone =
+    onTheWay ||
+    ['shipped', 'delivered'].includes(normalizedStatus) ||
+    ['in_transit', 'delivered'].includes((delivery?.status || '').toLowerCase());
+  const isDeliveredDone =
+    normalizedStatus === 'delivered' ||
+    (delivery?.status || '').toLowerCase() === 'delivered';
+
+  const trackingSteps = [
     {
-      title: 'Order Placed',
-      timestamp: order.placed_at,
-      completed: true,
-    },
-    {
-      title: 'Packing Done (Admin)',
+      label: 'Packaged',
       timestamp:
         order.packed_at ||
-        (['packed', 'shipped', 'delivered'].includes(order.status)
-          ? order.updated_at
-          : null),
-      completed: ['packed', 'shipped', 'delivered'].includes(order.status),
+        (isPackagedDone ? order.updated_at : null),
+      completed: isPackagedDone,
     },
     {
-      title: 'Rider Assigned',
+      label: 'Sent out',
       timestamp:
         delivery?.assigned_at ||
-        (delivery?.delivery_partner ? delivery.created_at : null),
-      completed: Boolean(delivery?.delivery_partner_id || delivery?.delivery_partner),
+        (hasAssignedRider ? delivery?.created_at : null),
+      completed: isSentOutDone,
     },
     {
-      title: 'Dispatched / In Transit',
+      label: 'In Transit',
       timestamp:
         delivery?.picked_up_at ||
-        order.shipped_at,
-      completed:
-        ['shipped', 'delivered'].includes(order.status) ||
-        ['in_transit', 'delivered'].includes(delivery?.status || ''),
+        order.shipped_at ||
+        null,
+      completed: isInTransitDone,
     },
     {
-      title: 'Delivery Done',
-      timestamp: delivery?.delivered_at || order.delivered_at,
-      completed: order.status === 'delivered' || delivery?.status === 'delivered',
+      label: 'Delivered',
+      timestamp:
+        delivery?.delivered_at ||
+        order.delivered_at ||
+        null,
+      completed: isDeliveredDone,
     },
   ];
+
+  // Pricing breakdown matching HistoryOrderDetailView (Delivered page style)
+  const itemsSubtotal = items.reduce(
+    (sum, item) => sum + (Number(item.price_at_purchase) || 0) * (Number(item.quantity) || 0),
+    0
+  );
+  const itemsMrpTotal = items.reduce((sum, item) => {
+    const qty = Number(item.quantity) || 0;
+    const price = Number(item.price_at_purchase) || 0;
+    const mrp = Number((item as any).mrp ?? (item as any).original_price ?? price) || price;
+    return sum + Math.max(mrp, price) * qty;
+  }, 0);
+  const computedItemDiscount = Math.max(0, itemsMrpTotal - itemsSubtotal);
+  const explicitItemDiscount =
+    Number((order as any).item_discount ?? (order as any).product_discount ?? 0) || 0;
+  const itemDiscount = explicitItemDiscount > 0 ? explicitItemDiscount : computedItemDiscount;
+  const itemsTotal =
+    explicitItemDiscount > 0
+      ? (Number(order.subtotal) || itemsSubtotal || Number(order.total_amount) || 0) +
+        explicitItemDiscount
+      : itemsMrpTotal > itemsSubtotal
+      ? itemsMrpTotal
+      : Number(order.subtotal) || itemsSubtotal || Number(order.total_amount) || 0;
+
+  const deliveryFee =
+    Number(
+      (order as any).delivery_fee ??
+        (order as any).delivery_charge ??
+        (order as any).shipping_fee ??
+        0
+    ) || 0;
+  const platformPackingFee =
+    Number(
+      (order as any).platform_fee ??
+        (order as any).packing_charge ??
+        (order as any).platform_packing_charges ??
+        0
+    ) || 0;
+  const handlingCharges =
+    Number(
+      (order as any).handling_charge ??
+        (order as any).handling_fee ??
+        (order as any).handling_charges ??
+        0
+    ) || 0;
+  const couponDiscount =
+    Number(
+      (order as any).coupon_discount ??
+        (order as any).discount_amount ??
+        (order as any).discount ??
+        (order as any).promo_discount ??
+        0
+    ) || 0;
+  const explicitTaxAmount =
+    Number((order as any).gst_amount ?? (order as any).tax_amount ?? (order as any).tax ?? 0) || 0;
+  const totalAmount =
+    Number(order.total_amount) ||
+    Math.max(
+      0,
+      itemsTotal - itemDiscount - couponDiscount + deliveryFee + platformPackingFee + handlingCharges
+    );
+  const gstIncludedAmount =
+    explicitTaxAmount > 0
+      ? Math.round(explicitTaxAmount)
+      : Math.round(totalAmount - totalAmount / 1.18);
+
+  const pickedUpDateSource =
+    delivery?.picked_up_at ||
+    order.shipped_at ||
+    null;
+
+  const deliveryDateSource =
+    delivery?.estimated_delivery_at ||
+    delivery?.delivered_at ||
+    order.delivered_at ||
+    null;
 
   const isAlreadyPacked =
     order.status === 'packed' ||
@@ -481,51 +719,181 @@ export const OrderDetailPage: React.FC = () => {
 
   return (
     <>
-      {/* Phone Screen Optimized, Unboxed Layout */}
-      <div className="max-w-md mx-auto py-2 sm:py-3 px-3.5 sm:px-4 text-slate-900 space-y-4 pb-20 font-sans">
-        {/* Simple Back Navigation */}
-        <div className="space-y-2">
-          <OfflineBanner visible={fromCache} />
-          <Link
-            to="/orders"
-            className="inline-flex items-center gap-1 text-xs text-slate-500 hover:text-slate-800 transition"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" /> Back to Orders
-          </Link>
-        </div>
+      <div className="max-w-lg lg:max-w-5xl xl:max-w-6xl mx-auto px-3.5 sm:px-5 lg:px-6 pt-2 sm:pt-3 pb-24 lg:pb-12 text-slate-900 space-y-5 font-sans">
+        <OfflineBanner visible={fromCache} />
 
-        {/* 1. At top of page: Order id and in same line pdf button (no text), below shows date and time */}
-        <div className="border-b border-slate-200 pb-3">
-          <div className="flex items-center justify-between">
-            <h1 className="text-xl font-bold font-mono tracking-tight text-slate-900">
-              #{formatShortId(order.id)}
-            </h1>
-            <button
-              type="button"
-              onClick={() => window.print()}
-              className="p-2 text-slate-600 hover:text-slate-900 active:scale-95 transition cursor-pointer"
-              title="Print PDF"
-              aria-label="PDF"
+        {/* 1. Top Bar: Tailless back arrow, package icon, Order ID, and status tag */}
+        <header className="flex items-center justify-between gap-2 pt-1">
+          <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
+            <Link
+              id="order-detail-back-btn"
+              to={backTarget}
+              aria-label="Back to orders"
+              className="w-9 h-9 -ml-2 flex items-center justify-center rounded-xl text-slate-900 hover:bg-slate-100 active:opacity-60 transition shrink-0"
             >
-              <FileText className="w-5 h-5" />
-            </button>
-          </div>
-          <p className="text-xs text-slate-500 mt-0.5">
-            {formatDateTime(order.placed_at)}
-          </p>
-        </div>
+              <ChevronLeft className="w-6 h-6 stroke-[2]" />
+            </Link>
 
-        {/* 2. Order Items Section: square checklist box beside image start, image, name, items colour, unit, price, and SKU button (opens camera) */}
-        <div className="space-y-3 border-b border-slate-200 pb-4">
-          <div className="flex items-center justify-between">
-            <h2 className="text-xs font-bold text-slate-500 uppercase tracking-wider">
-              Order Items ({items.length})
+            <Package className="w-5 h-5 text-emerald-700 shrink-0" />
+
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
+              <h1 className="text-base sm:text-xl font-bold tracking-tight text-slate-900 truncate">
+                Order #{shortId.toUpperCase()}
+              </h1>
+              <span
+                id="order-detail-status-tag"
+                className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] sm:text-xs font-semibold whitespace-nowrap ${
+                  onTheWay
+                    ? 'bg-emerald-50 text-emerald-700'
+                    : 'bg-slate-100 text-slate-700'
+                }`}
+              >
+                {statusTagLabel}
+              </span>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="w-9 h-9 rounded-xl flex items-center justify-center text-slate-600 hover:text-slate-900 hover:bg-slate-100 active:scale-95 transition cursor-pointer shrink-0"
+            title="Print PDF"
+            aria-label="Print PDF"
+          >
+            <FileText className="w-5 h-5" />
+          </button>
+        </header>
+
+        {/* Responsive Body: single column in exact mobile order (< lg); gap-free 2-column grid on desktop (lg+) */}
+        <div className="flex flex-col gap-5 lg:grid lg:grid-cols-[minmax(0,1.45fr)_minmax(340px,1fr)] lg:gap-6 lg:items-start">
+          {/* Primary Column (desktop left): Map, Order Tracking, Order Info */}
+          <div className="contents lg:block lg:space-y-5 lg:min-w-0">
+            {/* 2. Starting Google Map */}
+            <section aria-label="Delivery map" className="order-1 lg:order-none">
+              <OrderTrackingMap
+                address={fullAddress}
+                recipientName={customerName}
+                shortLocation={shortLocation}
+                hubLabel={rider?.current_hub}
+                originAddress={
+                  rider?.current_hub
+                    ? [rider.current_hub, order.city, order.state].filter(Boolean).join(', ')
+                    : null
+                }
+              />
+            </section>
+
+            {/* 3. Order Tracking + Horizontal Progress Line + Metadata Row */}
+            <section className="order-2 lg:order-none space-y-4">
+              <div className="space-y-2.5">
+                <h2 className="text-[16px] font-bold text-slate-900 tracking-tight">
+                  Order Tracking
+                </h2>
+
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="font-semibold text-slate-900">{trackingSubLabel}</span>
+                </div>
+
+                {/* Rounded horizontal tracking timeline matching reference screenshot */}
+                <div className="rounded-2xl bg-slate-50 border border-slate-100 px-2.5 sm:px-4 py-4 overflow-x-auto">
+                  <div className="grid grid-cols-4 min-w-[260px]">
+                {trackingSteps.map((step, idx) => {
+                  const isFirst = idx === 0;
+                  const isLast = idx === trackingSteps.length - 1;
+                  const prevCompleted = idx > 0 ? trackingSteps[idx - 1].completed : false;
+                  const nextCompleted = !isLast && trackingSteps[idx + 1].completed;
+
+                  return (
+                    <div key={step.label} className="flex flex-col items-start min-w-0">
+                      {/* Circle + connecting horizontal lines */}
+                      <div className="flex items-center w-full mb-2.5">
+                        {/* Short leading emerald segment before first step */}
+                        <div
+                          className={`h-[2px] w-2 shrink-0 rounded-full ${
+                            isFirst
+                              ? step.completed
+                                ? 'bg-emerald-600'
+                                : 'bg-slate-200'
+                              : prevCompleted && step.completed
+                              ? 'bg-emerald-600'
+                              : 'bg-slate-200'
+                          }`}
+                        />
+
+                        {step.completed ? (
+                          <div className="w-5 h-5 rounded-full bg-emerald-700 text-white flex items-center justify-center shrink-0">
+                            <Check className="w-3 h-3 stroke-[3]" />
+                          </div>
+                        ) : (
+                          <div className="w-5 h-5 rounded-full bg-white border border-slate-300 shrink-0" />
+                        )}
+
+                        {!isLast && (
+                          <div
+                            className={`h-[2px] flex-1 mx-1.5 rounded-full ${
+                              step.completed && nextCompleted
+                                ? 'bg-emerald-600'
+                                : 'bg-slate-200'
+                            }`}
+                          />
+                        )}
+                      </div>
+
+                      <p
+                        className={`text-[11px] sm:text-xs font-semibold leading-tight truncate w-full pr-1 ${
+                          step.completed ? 'text-slate-900' : 'text-slate-500'
+                        }`}
+                      >
+                        {step.label}
+                      </p>
+                      <p className="text-[10px] text-slate-400 mt-0.5 truncate w-full pr-1">
+                        {formatTrackingStepTime(step.timestamp)}
+                      </p>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          {/* 3-column metadata row: Order Date, Picked Up, Delivery Date & Time */}
+          <div className="grid grid-cols-3 gap-x-2 sm:gap-x-4 gap-y-2 pt-1">
+            <div className="min-w-0">
+              <p className="text-[10px] sm:text-[11px] text-slate-400 font-medium">Order Date</p>
+              <p className="text-[11px] sm:text-[13px] font-semibold text-slate-900 mt-0.5 leading-snug break-words">
+                {formatMetaDate(order.placed_at)}
+              </p>
+            </div>
+
+            <div className="min-w-0">
+              <p className="text-[10px] sm:text-[11px] text-slate-400 font-medium">Picked Up</p>
+              <p className="text-[11px] sm:text-[13px] font-semibold text-slate-900 mt-0.5 leading-snug break-words">
+                {pickedUpDateSource ? formatTrackingStepTime(pickedUpDateSource) : 'Pending'}
+              </p>
+            </div>
+
+            <div className="min-w-0">
+              <p className="text-[10px] sm:text-[11px] text-slate-400 font-medium">
+                Delivery Date &amp; Time
+              </p>
+              <p className="text-[11px] sm:text-[13px] font-semibold text-slate-900 mt-0.5 leading-snug break-words">
+                {formatMetaDateTime(deliveryDateSource)}
+              </p>
+            </div>
+          </div>
+        </section>
+
+        {/* 6. Order Info (placed inside primary column on desktop; ordered 5th on mobile) */}
+        <section className="order-5 lg:order-none space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-[16px] font-bold text-slate-900 tracking-tight">
+              Order Info
             </h2>
             {items.length > 0 && (
               <span
                 className={`text-[11px] font-semibold px-2 py-0.5 rounded-full transition-colors ${
-                  items.every((it) => checkedItemIds[it.id])
-                    ? 'bg-emerald-100 text-emerald-800'
+                  allItemsChecked
+                    ? 'bg-emerald-50 text-emerald-700'
                     : 'bg-slate-100 text-slate-600'
                 }`}
               >
@@ -534,271 +902,417 @@ export const OrderDetailPage: React.FC = () => {
             )}
           </div>
 
-          <div className="divide-y divide-slate-100">
-            {items.map((item) => {
-              const isChecked = Boolean(checkedItemIds[item.id]);
+          <div className="divide-y divide-slate-100 bg-white rounded-2xl border border-slate-200/70 shadow-[0_2px_10px_rgba(15,23,42,0.04)] px-3 sm:px-4">
+            {items.length > 0 ? (
+              items.map((item) => {
+                const isChecked = Boolean(checkedItemIds[item.id]);
+                const variantText =
+                  (item as any).color || (item as any).variant || 'Standard';
+                const unitLabel = item.unit
+                  ? `${item.quantity} ${item.unit}`
+                  : `${item.quantity} unit${item.quantity > 1 ? 's' : ''}`;
 
-              return (
-                <div key={item.id} className="flex items-start gap-2.5 py-3 first:pt-1">
-                  {/* Square type checklist box in left side, beside of products image start */}
-                  <div className="flex items-center shrink-0 gap-2.5">
-                    <button
-                      type="button"
-                      id={`checklist-box-${item.id}`}
-                      role="checkbox"
-                      aria-checked={isChecked}
-                      onClick={() => toggleItemCheck(item.id)}
-                      className={`w-5 h-5 rounded-[4px] border flex items-center justify-center cursor-pointer transition-all ${
-                        isChecked
-                          ? 'bg-emerald-600 border-emerald-600 text-white shadow-2xs'
-                          : 'bg-white border-slate-300 hover:border-slate-400 text-transparent'
-                      }`}
-                      title={isChecked ? 'Item checked (click to uncheck)' : 'Click to checklist item'}
-                      aria-label={`Checklist ${item.product_name}`}
-                    >
-                      <Check
-                        className={`w-3.5 h-3.5 stroke-[3] transition-all duration-150 ${
-                          isChecked ? 'scale-100 opacity-100' : 'scale-50 opacity-0'
+                return (
+                  <div key={item.id} className="flex items-start gap-2 sm:gap-3 py-3.5">
+                    {/* Square checklist tick box (preserved from existing design) */}
+                    <div className="flex items-center shrink-0 gap-2 sm:gap-2.5 pt-0.5">
+                      <button
+                        type="button"
+                        id={`checklist-box-${item.id}`}
+                        role="checkbox"
+                        aria-checked={isChecked}
+                        onClick={() => toggleItemCheck(item.id)}
+                        className={`w-5 h-5 rounded-[4px] border flex items-center justify-center cursor-pointer transition-all ${
+                          isChecked
+                            ? 'bg-emerald-600 border-emerald-600 text-white shadow-2xs'
+                            : 'bg-white border-slate-300 hover:border-slate-400 text-transparent'
                         }`}
-                      />
-                    </button>
+                        title={
+                          isChecked
+                            ? 'Item checked (click to uncheck)'
+                            : 'Click to checklist item'
+                        }
+                        aria-label={`Checklist ${item.product_name}`}
+                      >
+                        <Check
+                          className={`w-3.5 h-3.5 stroke-[3] transition-all duration-150 ${
+                            isChecked ? 'scale-100 opacity-100' : 'scale-50 opacity-0'
+                          }`}
+                        />
+                      </button>
 
-                    <img
-                      src={
-                        item.product_image ||
-                        'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=120&auto=format&fit=crop&q=60'
-                      }
-                      alt={item.product_name}
-                      className="w-14 h-14 rounded-lg object-cover bg-slate-100 shrink-0"
-                    />
+                      <OrderItemThumbnail src={item.product_image} alt={item.product_name} />
+                    </div>
+
+                    <div className="flex-1 min-w-0">
+                      <div className="font-semibold text-[13px] sm:text-sm text-slate-900 leading-snug line-clamp-2">
+                        {item.product_name}
+                      </div>
+                      <div className="text-[11px] text-slate-500 mt-0.5 truncate">
+                        Colour: {variantText}
+                        {item.sku ? ` • ${item.sku}` : ''}
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        Unit: {unitLabel}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col items-end shrink-0 gap-1.5 pl-1">
+                      <div className="text-[13px] sm:text-sm font-bold text-slate-900 leading-tight">
+                        {formatCurrency(item.price_at_purchase * item.quantity)}
+                      </div>
+                      <div className="text-[11px] text-slate-400 leading-none">
+                        Qty: {item.quantity}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => openCamera(item)}
+                        className={`px-2 py-0.5 text-[11px] font-semibold rounded-md active:scale-95 transition cursor-pointer ${
+                          isChecked
+                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                            : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                        }`}
+                        title="Open SKU scanner for this item"
+                      >
+                        {isChecked ? 'Checked' : 'SKU'}
+                      </button>
+                    </div>
                   </div>
-
-                  <div className="flex-1 min-w-0">
-                    <div className="font-semibold text-sm text-slate-900 leading-snug truncate">
-                      {item.product_name}
-                    </div>
-                    <div className="text-xs text-slate-500 mt-0.5">
-                      Colour: {(item as any).color || (item as any).variant || 'Standard'}
-                    </div>
-                    <div className="text-xs text-slate-500">
-                      Unit:{' '}
-                      {item.unit
-                        ? `${item.quantity} ${item.unit}`
-                        : `${item.quantity} unit${item.quantity > 1 ? 's' : ''}`}
-                    </div>
-                    <div className="text-xs font-bold text-slate-900 mt-1">
-                      {formatCurrency(item.price_at_purchase * item.quantity)}
-                    </div>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => openCamera(item)}
-                    className={`px-2.5 py-1 text-xs font-semibold rounded-md active:scale-95 transition cursor-pointer shrink-0 ${
-                      isChecked
-                        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                        : 'bg-slate-100 hover:bg-slate-200 text-slate-800'
-                    }`}
-                    title="Open SKU scanner for this item"
-                  >
-                    {isChecked ? 'Checked' : 'SKU'}
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* 3. Payment Section (Moved below order items, renamed to Payment) */}
-        <div className="space-y-2 border-b border-slate-200 pb-4">
-          <h2 className="text-xs font-bold text-slate-500 uppercase tracking-wider">
-            Payment
-          </h2>
-          <div className="flex items-center justify-between text-xs py-0.5">
-            <span className="text-slate-500">Payment Method</span>
-            <span className="font-semibold text-slate-900 capitalize">
-              {order.payment_method || 'Cash on Delivery'}
-            </span>
-          </div>
-          <div className="flex items-center justify-between text-xs py-0.5">
-            <span className="text-slate-500">Sub Total</span>
-            <span className="font-mono text-slate-800">
-              {formatCurrency(order.subtotal || order.total_amount)}
-            </span>
-          </div>
-          <div className="flex items-center justify-between text-sm font-bold py-1 border-t border-slate-100">
-            <span className="text-slate-900">Total Charge</span>
-            <span className="font-mono text-slate-900">
-              {formatCurrency(order.total_amount)}
-            </span>
-          </div>
-        </div>
-
-        {/* 4. Confirm packing done button - grey theme and non-interactive until checklist items are ticked green */}
-        <div className="pb-1">
-          <button
-            type="button"
-            id="btn-confirm-packing-done"
-            onClick={handleConfirmPackingDone}
-            disabled={
-              updating ||
-              isAlreadyPacked ||
-              !allItemsChecked
-            }
-            aria-disabled={!allItemsChecked || isAlreadyPacked || updating}
-            className={`w-full py-3 px-4 rounded-xl text-sm font-bold transition flex items-center justify-center gap-2 ${
-              isAlreadyPacked
-                ? 'bg-emerald-600 text-white opacity-95 cursor-default'
-                : allItemsChecked
-                ? 'bg-blue-600 hover:bg-blue-700 active:scale-[0.99] text-white cursor-pointer shadow-sm'
-                : 'bg-slate-200 text-slate-400 border border-slate-300 cursor-not-allowed select-none'
-            }`}
-          >
-            {updating ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
+                );
+              })
             ) : (
-              <CheckCircle2
-                className={`w-4 h-4 ${
-                  !isAlreadyPacked && !allItemsChecked ? 'text-slate-400' : ''
-                }`}
-              />
+              <p className="text-xs text-slate-500 py-4 text-center">No order items recorded.</p>
             )}
-            <span>
-              {isAlreadyPacked
-                ? 'Packing Confirmed Done'
-                : 'Confirm packing done'}
-            </span>
-          </button>
-          {!isAlreadyPacked && !allItemsChecked && items.length > 0 && (
-            <p className="text-[11px] text-slate-400 text-center mt-1.5 font-medium">
-              Tick all order items above to enable packing confirmation
-            </p>
-          )}
-        </div>
+          </div>
 
-        {/* Space / gap between confirm packing done and delivery fleet button */}
-        <div className="pt-2 border-t border-slate-200" />
-
-        {/* 5. Delivery Fleet section (only one button to auto assign nearest rider) */}
-        <div className="space-y-2.5 border-b border-slate-200 pb-4">
-          <h2 className="text-xs font-bold text-slate-500 uppercase tracking-wider">
-            Delivery Fleet
-          </h2>
-
-          {delivery?.delivery_partner && (
-            <div className="text-xs text-slate-700">
-              Rider: <span className="font-bold text-slate-900">{delivery.delivery_partner.name}</span>
-              {delivery.delivery_partner.phone && (
-                <span className="font-mono text-slate-500 ml-1">
-                  ({delivery.delivery_partner.phone})
-                </span>
+          {/* Confirm packing done button (kept for pre-packed orders) */}
+          {!isAlreadyPacked && (
+            <div className="pt-1">
+              <button
+                type="button"
+                id="btn-confirm-packing-done"
+                onClick={handleConfirmPackingDone}
+                disabled={updating || !allItemsChecked}
+                aria-disabled={!allItemsChecked || updating}
+                className={`w-full py-3 px-4 rounded-xl text-sm font-bold transition flex items-center justify-center gap-2 ${
+                  allItemsChecked
+                    ? 'bg-blue-600 hover:bg-blue-700 active:scale-[0.99] text-white cursor-pointer shadow-sm'
+                    : 'bg-slate-200 text-slate-400 border border-slate-300 cursor-not-allowed select-none'
+                }`}
+              >
+                {updating ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <CheckCircle2
+                    className={`w-4 h-4 ${!allItemsChecked ? 'text-slate-400' : ''}`}
+                  />
+                )}
+                <span>Confirm packing done</span>
+              </button>
+              {!allItemsChecked && items.length > 0 && (
+                <p className="text-[11px] text-slate-400 text-center mt-1.5 font-medium">
+                  Tick all order items above to enable packing confirmation
+                </p>
               )}
             </div>
           )}
+        </section>
+      </div>
 
-          <button
-            type="button"
-            onClick={handleAutoAssignRider}
-            disabled={assigningRider || updating}
-            className="w-full py-3 px-4 rounded-xl text-sm font-bold text-slate-900 bg-amber-400 hover:bg-amber-500 active:scale-[0.99] transition cursor-pointer flex items-center justify-center gap-2 disabled:opacity-50"
-          >
-            {assigningRider ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : (
-              <Bike className="w-4 h-4" />
+      {/* Secondary Sticky Sidebar Column (desktop right): Rider Info, Order Summary, Customer Details, Cancel Order */}
+      <div className="contents lg:block lg:space-y-5 lg:min-w-0 lg:sticky lg:top-4">
+        {/* 4. Rider Info (explicitly placed above Order Summary) */}
+        <section
+          id="order-detail-rider-card"
+          className="order-3 lg:order-none bg-white rounded-2xl border border-slate-200/70 shadow-[0_2px_10px_rgba(15,23,42,0.04)] p-4 sm:p-5 space-y-3.5"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-[16px] font-bold text-slate-900 tracking-tight">
+              Rider Info
+            </h2>
+            {hasAssignedRider && rider?.current_hub && (
+              <span className="text-[11px] font-medium text-slate-500 truncate">
+                {rider.current_hub}
+              </span>
             )}
-            <span>Auto assign nearest rider</span>
-          </button>
+          </div>
 
-          {['packed', 'shipped'].includes(order.status) && (
-            <button
-              type="button"
-              id="btn-detail-mark-delivered-otp"
-              onClick={() => setIsOtpModalOpen(true)}
-              disabled={updating || assigningRider}
-              className="w-full py-3 px-4 rounded-xl text-sm font-bold text-white bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] transition cursor-pointer flex items-center justify-center gap-2 disabled:opacity-50"
-            >
-              <KeyRound className="w-4 h-4" />
-              <span>Mark Delivered (Verify OTP)</span>
-            </button>
+          {hasAssignedRider ? (
+            <>
+              <div className="flex items-center gap-3">
+                <DetailAvatarBox
+                  src={rider?.avatar_url}
+                  alt={rider?.name || 'Assigned Rider'}
+                  fallbackText="RD"
+                  isRider
+                />
+
+                <div className="min-w-0 flex-1">
+                  <p className="text-[15px] font-semibold text-slate-900 leading-snug truncate">
+                    {rider?.name || 'Assigned Rider'}
+                  </p>
+                  <p className="text-xs text-slate-500 mt-0.5 truncate capitalize">
+                    {[rider?.vehicle_type, rider?.vehicle_number].filter(Boolean).join(' • ') ||
+                      'Delivery Partner'}
+                  </p>
+                </div>
+
+                {safeRiderPhone && (
+                  <a
+                    href={`tel:${safeRiderPhone}`}
+                    aria-label={`Call ${rider?.name || 'rider'}`}
+                    className="w-10 h-10 rounded-xl bg-slate-100 hover:bg-slate-200/80 flex items-center justify-center text-slate-900 shrink-0 transition active:scale-95"
+                  >
+                    <Phone className="w-4 h-4 text-slate-900" />
+                  </a>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs sm:text-[13px] text-slate-600">
+                {rider?.phone && (
+                  <div className="flex items-center gap-2">
+                    <Phone className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                    <a
+                      href={`tel:${safeRiderPhone}`}
+                      className="text-slate-700 hover:underline font-medium"
+                    >
+                      {rider.phone}
+                    </a>
+                  </div>
+                )}
+
+                {typeof rider?.rating === 'number' && rider.rating > 0 && (
+                  <div className="flex items-center gap-1">
+                    <Star className="w-3.5 h-3.5 text-amber-500 fill-amber-400 shrink-0" />
+                    <span className="font-medium text-slate-700">{rider.rating.toFixed(1)}</span>
+                  </div>
+                )}
+              </div>
+            </>
+          ) : (
+            <div className="space-y-3">
+              <div className="flex items-center gap-3 text-xs sm:text-[13px] text-slate-500">
+                <div className="w-10 h-10 rounded-xl bg-slate-100 flex items-center justify-center shrink-0">
+                  <Bike className="w-4 h-4 text-slate-400" />
+                </div>
+                <span>No rider assigned yet.</span>
+              </div>
+              <button
+                type="button"
+                onClick={handleAutoAssignRider}
+                disabled={assigningRider || updating}
+                className="w-full py-2.5 px-4 rounded-xl text-sm font-bold text-slate-900 bg-amber-400 hover:bg-amber-500 active:scale-[0.99] transition cursor-pointer flex items-center justify-center gap-2 disabled:opacity-50"
+              >
+                {assigningRider ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Bike className="w-4 h-4" />
+                )}
+                <span>Auto assign nearest rider</span>
+              </button>
+            </div>
           )}
 
-          {canManageAdminActions && !['delivered', 'cancelled'].includes(order.status) && (
+          {hasAssignedRider && (
+            <button
+              type="button"
+              onClick={handleAutoAssignRider}
+              disabled={assigningRider || updating}
+              className="w-full py-2 px-3 rounded-xl text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200/80 active:scale-[0.99] transition cursor-pointer flex items-center justify-center gap-1.5 disabled:opacity-50"
+            >
+              {assigningRider ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Bike className="w-3.5 h-3.5" />
+              )}
+              <span>Re-assign nearest rider</span>
+            </button>
+          )}
+        </section>
+
+        {/* 5. Order Summary (Delivered page price breakdown style) */}
+        <section className="order-4 lg:order-none space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
+            <h2 className="text-[16px] font-bold text-slate-900 tracking-tight">
+              Order Summary
+            </h2>
+            <span className="text-[11px] font-semibold text-slate-500 capitalize">
+              {order.payment_method || 'Cash on Delivery'} • {paymentBadge.label}
+            </span>
+          </div>
+
+          <div className="rounded-2xl bg-slate-50 border border-slate-100 p-4 sm:p-5">
+            <div className="space-y-2.5 text-sm">
+              <div className="flex items-center justify-between">
+                <span className="text-slate-500">Items Total</span>
+                <span className="font-medium text-slate-900">{formatCurrency(itemsTotal)}</span>
+              </div>
+
+              <div className="flex items-center justify-between">
+                <span
+                  className={
+                    itemDiscount > 0 ? 'text-emerald-700 font-medium' : 'text-slate-500'
+                  }
+                >
+                  Item Discount
+                </span>
+                <span
+                  className={
+                    itemDiscount > 0
+                      ? 'font-medium text-emerald-700'
+                      : 'font-medium text-slate-900'
+                  }
+                >
+                  -{itemDiscount > 0 ? formatCurrency(itemDiscount) : '₹0'}
+                </span>
+              </div>
+
+              <div className="flex items-center justify-between">
+                <span className="text-slate-500">Delivery Partner Fee</span>
+                {deliveryFee > 0 ? (
+                  <span className="font-medium text-slate-900">
+                    {formatCurrency(deliveryFee)}
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="text-slate-400 line-through">₹40</span>
+                    <span className="font-semibold text-emerald-700">FREE</span>
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center justify-between">
+                <span className="text-slate-500">Platform &amp; Packing Charges</span>
+                {platformPackingFee > 0 ? (
+                  <span className="font-medium text-slate-900">
+                    {formatCurrency(platformPackingFee)}
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="text-slate-400 line-through">₹15</span>
+                    <span className="font-semibold text-emerald-700">FREE</span>
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center justify-between">
+                <span className="text-slate-500">Handling Charges</span>
+                {handlingCharges > 0 ? (
+                  <span className="font-medium text-slate-900">
+                    {formatCurrency(handlingCharges)}
+                  </span>
+                ) : (
+                  <span className="font-semibold text-emerald-700">FREE</span>
+                )}
+              </div>
+
+              <div className="flex items-center justify-between">
+                <span className="text-slate-500">GST (18%)</span>
+                <span className="font-medium text-slate-900">
+                  Included (₹{gstIncludedAmount.toLocaleString('en-IN')})
+                </span>
+              </div>
+
+              <div className="flex items-center justify-between">
+                <span className="text-slate-500">
+                  Coupon Discount{order.coupon_code ? ` (${order.coupon_code})` : ''}
+                </span>
+                <span
+                  className={
+                    couponDiscount > 0
+                      ? 'font-medium text-emerald-700'
+                      : 'font-medium text-slate-900'
+                  }
+                >
+                  -{couponDiscount > 0 ? formatCurrency(couponDiscount) : '₹0'}
+                </span>
+              </div>
+            </div>
+
+            <div className="border-t border-slate-200/80 mt-4 pt-3.5 flex items-center justify-between">
+              <span className="text-[15px] font-semibold text-slate-900">Total Amount</span>
+              <span className="text-xl font-bold text-slate-900 tracking-tight">
+                {formatCurrency(totalAmount)}
+              </span>
+            </div>
+          </div>
+        </section>
+
+        {/* 7. Customer Details (below Order Info on mobile; in sidebar on desktop) */}
+        <section
+          id="order-detail-customer-card"
+          className="order-6 lg:order-none bg-white rounded-2xl border border-slate-200/70 shadow-[0_2px_10px_rgba(15,23,42,0.04)] p-4 sm:p-5"
+        >
+          <h2 className="text-[16px] font-bold text-slate-900 tracking-tight mb-4">
+            Customer Details
+          </h2>
+
+          <div className="flex items-center gap-3">
+            <DetailAvatarBox
+              src={(order as any).customer_avatar || (order as any).avatar_url}
+              alt={customerName}
+              fallbackText={getInitials(customerName)}
+            />
+
+            <div className="min-w-0 flex-1">
+              <p className="text-[15px] font-semibold text-slate-900 leading-snug truncate">
+                {customerName}
+              </p>
+              <p className="text-xs text-slate-500 mt-0.5 truncate">
+                {customerEmail || order.city || 'Customer'}
+              </p>
+            </div>
+
+            {safeCustomerPhone ? (
+              <a
+                href={`sms:${safeCustomerPhone}`}
+                aria-label={`Message ${customerName}`}
+                className="w-10 h-10 rounded-xl bg-slate-100 hover:bg-slate-200/80 flex items-center justify-center text-slate-900 shrink-0 transition active:scale-95"
+              >
+                <MessageCircle className="w-4 h-4 fill-slate-900 text-slate-900" />
+              </a>
+            ) : null}
+          </div>
+
+          <div className="mt-4 space-y-2.5 text-xs sm:text-[13px] text-slate-600">
+            <div className="flex items-start gap-2.5">
+              <MapPin className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
+              <span className="leading-relaxed break-words">
+                {fullAddress || 'No address provided'}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2.5">
+              <Phone className="w-4 h-4 text-slate-500 shrink-0" />
+              {safeCustomerPhone ? (
+                <a
+                  href={`tel:${safeCustomerPhone}`}
+                  className="text-slate-700 hover:text-slate-900 hover:underline font-medium"
+                >
+                  {order.recipient_phone}
+                </a>
+              ) : (
+                <span>No phone provided</span>
+              )}
+            </div>
+          </div>
+        </section>
+
+        {/* Order Actions */}
+        {canManageAdminActions && !['delivered', 'cancelled'].includes(order.status) && (
+          <section className="order-7 lg:order-none pt-1">
             <button
               type="button"
               id="btn-detail-cancel-order"
               onClick={() => setShowCancelConfirm(true)}
               disabled={updating || assigningRider}
-              className="w-full py-2.5 px-4 rounded-xl text-xs font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 transition cursor-pointer flex items-center justify-center gap-1.5 disabled:opacity-50"
+              className="w-full py-3 px-4 rounded-xl text-sm font-bold text-white bg-red-600 hover:bg-red-700 active:scale-[0.99] transition cursor-pointer flex items-center justify-center gap-2 disabled:opacity-50"
             >
               <Ban className="w-4 h-4" />
               <span>Cancel Order</span>
             </button>
-          )}
-        </div>
-
-        {/* 6. Customer details, delivery address, and open in google map button */}
-        <div className="space-y-2 border-b border-slate-200 pb-4">
-          <h2 className="text-xs font-bold text-slate-500 uppercase tracking-wider">
-            Customer Details & Address
-          </h2>
-          <div className="text-sm font-bold text-slate-900">{order.recipient_name}</div>
-          <div className="text-xs text-slate-600 font-mono">
-            <a href={`tel:${order.recipient_phone}`} className="hover:underline">
-              {order.recipient_phone || 'No phone provided'}
-            </a>
-          </div>
-          <div className="text-xs text-slate-600 leading-relaxed break-words">
-            {fullAddress || 'No address provided'}
-          </div>
-
-          <div className="pt-1">
-            <a
-              href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
-                fullAddress
-              )}`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 py-1.5 px-3 rounded-lg text-xs font-semibold text-blue-600 hover:text-blue-700 bg-blue-50 hover:bg-blue-100 transition active:scale-95"
-            >
-              <MapPin className="w-3.5 h-3.5" />
-              <span>Open in Google Map</span>
-            </a>
-          </div>
-        </div>
-
-        {/* 7. Below payment: Delivery Timeline (checklist format with date & time) */}
-        <div className="space-y-3 pt-1">
-          <h2 className="text-xs font-bold text-slate-500 uppercase tracking-wider">
-            Delivery Timeline
-          </h2>
-
-          <div className="space-y-3.5">
-            {timelineSteps.map((step, idx) => (
-              <div key={idx} className="flex items-start gap-2.5">
-                <div
-                  className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 mt-0.5 ${
-                    step.completed
-                      ? 'bg-emerald-500 text-white'
-                      : 'bg-slate-200 text-slate-400'
-                  }`}
-                >
-                  <Check className="w-3 h-3 stroke-[3]" />
-                </div>
-                <div className="flex-1 min-w-0">
-                  <div
-                    className={`text-xs font-semibold leading-tight ${
-                      step.completed ? 'text-slate-900' : 'text-slate-400'
-                    }`}
-                  >
-                    {step.title}
-                  </div>
-                  <div className="text-[11px] text-slate-500 font-mono mt-0.5">
-                    {step.timestamp ? formatDateTime(step.timestamp) : 'Pending'}
-                  </div>
-                </div>
-              </div>
-            ))}
+          </section>
+        )}
           </div>
         </div>
       </div>
@@ -869,18 +1383,6 @@ export const OrderDetailPage: React.FC = () => {
             </div>
           )}
         </div>
-      )}
-
-      {/* OTP Delivery Verification Modal */}
-      {order && (
-        <OtpDeliveryModal
-          isOpen={isOtpModalOpen}
-          orderId={order.id}
-          canAdminOverride={canManageAdminActions}
-          onClose={() => setIsOtpModalOpen(false)}
-          onVerifyOtp={handleVerifyOtpDelivered}
-          onAdminOverride={handleAdminOverrideDelivered}
-        />
       )}
 
       {/* Admin Cancel Confirmation Modal */}
