@@ -14,6 +14,7 @@ import {
 } from '../services/deliveryService';
 import { PackingSlip } from '../components/PackingSlip';
 import { HistoryOrderDetailView } from '../components/HistoryOrderDetailView';
+import { ToPackOrderDetailView } from '../components/ToPackOrderDetailView';
 import { OfflineBanner } from '../components/OfflineBanner';
 import { OtpDeliveryModal } from '../components/OtpDeliveryModal';
 import { useAuth } from '../context/AuthContext';
@@ -298,6 +299,23 @@ export const OrderDetailPage: React.FC = () => {
     }
   };
 
+  const handleAcceptOrder = async () => {
+    if (!order || !id || updating) return;
+    setUpdating(true);
+    try {
+      const updated = await updateOrderStatus(id, 'packing', {
+        currentStatus: order.status,
+      });
+      setOrder(updated);
+      setItems(updated.order_items || items);
+      showToast('Order accepted and moved to packing.', 'success');
+    } catch (err) {
+      showToast(formatErrorMessage(err, 'Failed to accept order.'), 'error');
+    } finally {
+      setUpdating(false);
+    }
+  };
+
   if (loading) {
     return (
       <div className="max-w-md mx-auto py-12 px-4 text-center">
@@ -343,6 +361,63 @@ export const OrderDetailPage: React.FC = () => {
         variant="cancelled"
         onOrderUpdated={(updated) => setOrder(updated)}
       />
+    );
+  }
+
+  const isToPackOrder =
+    normalizedStatus === 'pending' || normalizedStatus === 'confirmed';
+
+  if (isToPackOrder) {
+    return (
+      <>
+        <ToPackOrderDetailView
+          order={order}
+          items={items}
+          fromCache={fromCache}
+          canReject={canManageAdminActions}
+          updating={updating}
+          onAcceptOrder={handleAcceptOrder}
+          onRejectOrder={() => setShowCancelConfirm(true)}
+        />
+
+        {showCancelConfirm && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+            <div className="bg-white rounded-2xl border border-slate-200 shadow-xl max-w-sm w-full p-5 space-y-4">
+              <h3 className="text-base font-bold text-slate-900">
+                Reject Order #{formatShortId(order.id)}?
+              </h3>
+              <p className="text-xs text-slate-600">
+                This runs the server cancellation flow to restock items and update refund status.
+              </p>
+              <input
+                type="text"
+                value={cancelReason}
+                onChange={(e) => setCancelReason(e.target.value)}
+                placeholder="Reason for cancellation (optional)"
+                className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-rose-500/20 focus:border-rose-500"
+              />
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowCancelConfirm(false)}
+                  disabled={updating}
+                  className="px-4 py-2 text-xs font-medium text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
+                >
+                  Keep Order
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCancelOrder}
+                  disabled={updating}
+                  className="px-4 py-2 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-lg cursor-pointer disabled:opacity-50"
+                >
+                  {updating ? 'Rejecting...' : 'Confirm Reject'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </>
     );
   }
 

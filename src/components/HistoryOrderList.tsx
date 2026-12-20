@@ -6,7 +6,7 @@ import { Package, ShoppingBag, User } from 'lucide-react';
 
 export interface HistoryOrderListProps {
   orders: Order[];
-  statusLabel: 'Delivered' | 'Cancelled';
+  statusLabel: 'Delivered' | 'Cancelled' | 'In Transit';
   getTimestamp: (order: Order) => string | undefined | null;
 }
 
@@ -163,7 +163,7 @@ export const HistoryOrderList: React.FC<HistoryOrderListProps> = ({
               return (
                 <Link
                   key={order.id}
-                  id={`${statusLabel.toLowerCase()}-row-${order.id}`}
+                  id={`${statusLabel.toLowerCase().replace(/\s+/g, '-')}-row-${order.id}`}
                   to={`/orders/${order.id}`}
                   className="block py-3.5 focus:outline-none"
                 >

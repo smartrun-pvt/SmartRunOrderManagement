@@ -7,7 +7,6 @@ import {
   updateOrderStatus,
   cancelOrderRPC,
 } from '../services/orderService';
-import { updateDeliveryStatus } from '../services/deliveryService';
 import {
   formatCurrency,
   formatTimeElapsed,
@@ -18,9 +17,8 @@ import {
   AlertCircle,
   Bell,
   Check,
-  Map as MapIcon,
-  Phone,
   RefreshCw,
+  Truck,
   X,
 } from 'lucide-react';
 import { useNotifications } from '../context/NotificationContext';
@@ -28,7 +26,7 @@ import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { useSwipeGesture } from '../hooks/useSwipeGesture';
 import { OfflineBanner } from '../components/OfflineBanner';
-import { OtpDeliveryModal } from '../components/OtpDeliveryModal';
+import { HistoryOrderList, HistoryOrderListSkeleton } from '../components/HistoryOrderList';
 
 type OrderTab = 'to-pack' | 'on-the-way';
 
@@ -70,16 +68,6 @@ const mapToTab = (order: Order): OrderTab | 'completed' | 'cancelled' => {
     return 'on-the-way';
   }
   return 'to-pack';
-};
-
-const getStageBadgeLabel = (status: string): string => {
-  const s = status.toLowerCase().trim();
-  if (s === 'packing' || s === 'in_packing') return 'Packing';
-  if (s === 'packed' || s === 'ready') return 'Packed • Ready';
-  if (s === 'shipped' || s === 'dispatched' || s === 'out_for_delivery' || s === 'on-the-way') {
-    return 'On The Way';
-  }
-  return 'Active';
 };
 
 const getDisplayItems = (order: Order): DisplayItem[] => {
@@ -136,26 +124,6 @@ const isPaidOnline = (order: Order): boolean => {
   return Boolean(pMethod && !pMethod.includes('cod') && !pMethod.includes('cash') && pStatus !== 'pending' && pStatus !== 'unpaid' && pStatus !== 'failed');
 };
 
-const getRecipientName = (order: Order): string =>
-  order.recipient_name || (order as any).customer_name || '';
-
-const getRecipientPhone = (order: Order): string =>
-  order.recipient_phone || (order as any).customer_phone || '';
-
-const getDestinationAddress = (order: Order): string => {
-  const customAddr = (order as any).destination_address;
-  if (customAddr) return String(customAddr);
-  return [
-    order.address_line1,
-    order.address_line2,
-    order.city,
-    order.state,
-    order.pincode,
-  ]
-    .filter(Boolean)
-    .join(', ');
-};
-
 const getDeliveryTypeLabel = (order: Order): string =>
   (order as any).delivery_type || 'Express Delivery';
 
@@ -166,9 +134,6 @@ const getOrderAmountLabel = (order: Order): string => {
     order.total_amount ?? (order as any).amount ?? order.subtotal ?? 0;
   return formatCurrency(numericAmount);
 };
-
-const sanitizePhoneForTel = (phone: string): string =>
-  phone.replace(/[^\d+]/g, '');
 
 const getElapsedLabel = (order: Order): { label: string; isUrgent: boolean } => {
   const rawRelative = (order as any).relative_time;
@@ -238,7 +203,6 @@ export const OrdersListPage: React.FC<OrdersListPageProps> = ({ defaultTab }) =>
     id: string;
     shortId: string;
   } | null>(null);
-  const [otpOrder, setOtpOrder] = useState<Order | null>(null);
   const isFetchingRef = useRef(false);
 
   const { canManageAdminActions } = useAuth();
@@ -418,26 +382,6 @@ export const OrdersListPage: React.FC<OrdersListPageProps> = ({ defaultTab }) =>
     }
   };
 
-  const handleVerifyOtpDelivered = async (otp: string) => {
-    if (!otpOrder) return;
-    await updateDeliveryStatus(otpOrder.id, 'delivered', {
-      otp,
-      deliveryId: otpOrder.delivery?.id,
-    });
-    showToast(`Order #${formatShortId(otpOrder.id)} verified and delivered.`, 'success');
-    await loadOrders(true);
-  };
-
-  const handleAdminOverrideDelivered = async () => {
-    if (!otpOrder) return;
-    await updateDeliveryStatus(otpOrder.id, 'delivered', {
-      adminOverride: true,
-      deliveryId: otpOrder.delivery?.id,
-    });
-    showToast(`Order #${formatShortId(otpOrder.id)} marked delivered (Admin override).`, 'success');
-    await loadOrders(true);
-  };
-
   const toPackOrders = orders.filter((o) => mapToTab(o) === 'to-pack');
   const onTheWayOrders = orders.filter((o) => mapToTab(o) === 'on-the-way');
 
@@ -575,10 +519,14 @@ export const OrdersListPage: React.FC<OrdersListPageProps> = ({ defaultTab }) =>
 
       {/* Loading State */}
       {loading ? (
-        <div className="bg-white rounded-2xl border border-slate-100 shadow-sm p-10 text-center">
-          <RefreshCw className="w-7 h-7 text-blue-600 animate-spin mx-auto mb-3" />
-          <p className="text-sm font-bold text-slate-700">Loading live orders...</p>
-        </div>
+        activeTab === 'on-the-way' ? (
+          <HistoryOrderListSkeleton groups={2} rowsPerGroup={3} />
+        ) : (
+          <div className="bg-white rounded-2xl border border-slate-100 shadow-sm p-10 text-center">
+            <RefreshCw className="w-7 h-7 text-blue-600 animate-spin mx-auto mb-3" />
+            <p className="text-sm font-bold text-slate-700">Loading live orders...</p>
+          </div>
+        )
       ) : (
         <div
           key={activeTab}
@@ -763,197 +711,37 @@ export const OrdersListPage: React.FC<OrdersListPageProps> = ({ defaultTab }) =>
 
           {/* ================= SUB-LIST: ON THE WAY ================= */}
           {activeTab === 'on-the-way' && (
-            <div id="sublist-on-the-way" className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+            <div id="sublist-on-the-way" className="space-y-4">
+              {refreshing && !loading && (
+                <div
+                  className="h-0.5 w-full bg-slate-200 overflow-hidden"
+                  role="progressbar"
+                  aria-label="Refreshing in transit orders"
+                >
+                  <div className="h-full w-1/3 bg-[#d9541e] animate-pulse" />
+                </div>
+              )}
+
               {onTheWayOrders.length === 0 ? (
-                <div className="md:col-span-2 bg-white rounded-2xl p-8 text-center border border-slate-100 shadow-sm">
-                  <p className="text-sm font-bold text-slate-700">No orders currently on the way.</p>
-                  <p className="text-xs text-slate-400 mt-1">
-                    Start packing from the &quot;To Pack&quot; tab.
+                <div className="bg-white rounded-none border border-slate-200 p-12 text-center space-y-2.5">
+                  <div className="w-11 h-11 rounded-full bg-slate-100 border border-slate-200 flex items-center justify-center mx-auto text-slate-500">
+                    <Truck className="w-5 h-5" />
+                  </div>
+                  <h3 className="text-base font-semibold text-[#111111]">
+                    No Orders In Transit
+                  </h3>
+                  <p className="text-xs sm:text-sm text-slate-500 max-w-md mx-auto">
+                    Orders being packed, staged, or shipped will appear here grouped by day.
                   </p>
                 </div>
               ) : (
-                onTheWayOrders.map((order) => {
-                  const items = getDisplayItems(order);
-                  const tags = getOrderTags(order, items);
-                  const paid = isPaidOnline(order);
-                  const amountLabel = getOrderAmountLabel(order);
-                  const shortId = formatShortId(order.id);
-                  const customerName = getRecipientName(order);
-                  const customerPhone = getRecipientPhone(order);
-                  const safeTel = sanitizePhoneForTel(customerPhone);
-                  const destinationAddress = getDestinationAddress(order);
-                  const isBusy = processingId === order.id;
-
-                  return (
-                    <article
-                      key={order.id}
-                      id={`order-card-${order.id}`}
-                      className="bg-white rounded-2xl p-4 shadow-sm border border-slate-100/90 flex flex-col gap-3 relative transition-all"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <Link
-                            to={`/orders/${order.id}`}
-                            className="text-xl font-black text-slate-900 tracking-tight hover:text-blue-600 transition truncate"
-                          >
-                            #{shortId}
-                          </Link>
-                          <span className="inline-flex items-center px-2.5 py-0.5 rounded-md text-[11px] font-bold bg-blue-100 text-blue-900 border border-blue-200 shrink-0">
-                            {getStageBadgeLabel(order.status)}
-                          </span>
-                        </div>
-                        {(order as any).distance_km ? (
-                          <span className="text-xs font-bold text-emerald-600 shrink-0">
-                            {(order as any).distance_km} km away
-                          </span>
-                        ) : (
-                          <span className="text-xs font-semibold text-slate-500 shrink-0">
-                            {getElapsedLabel(order).label}
-                          </span>
-                        )}
-                      </div>
-
-                      {/* Customer & Destination Detail */}
-                      {(customerName || destinationAddress) && (
-                        <div className="bg-blue-50/70 border border-blue-100 rounded-xl p-3 text-xs text-slate-700">
-                          <div className="font-bold text-slate-900 text-sm flex items-center justify-between gap-2">
-                            <span className="truncate">{customerName || 'Customer'}</span>
-                            {customerPhone && (
-                              <span className="text-[11px] text-blue-700 font-mono shrink-0">
-                                {customerPhone}
-                              </span>
-                            )}
-                          </div>
-                          {destinationAddress && (
-                            <div className="mt-1 text-slate-600 leading-snug">
-                              {destinationAddress}
-                            </div>
-                          )}
-                        </div>
-                      )}
-
-                      <div className="flex flex-wrap gap-1.5">
-                        {tags.map((tag) => (
-                          <span
-                            key={tag}
-                            className={`inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-1 rounded-lg border ${
-                              tag === 'Products'
-                                ? 'bg-sky-50 text-sky-700 border-sky-200/60'
-                                : 'bg-purple-50 text-purple-700 border-purple-200/60'
-                            }`}
-                          >
-                            {tag === 'Products' ? 'Products' : 'Service Booking'}
-                          </span>
-                        ))}
-                      </div>
-
-                      <Link
-                        to={`/orders/${order.id}`}
-                        className="block bg-slate-50 hover:bg-slate-100/80 transition rounded-xl p-3 border border-slate-100 space-y-1.5"
-                      >
-                        {items.length > 0 ? (
-                          items.map((item, idx) => (
-                            <div
-                              key={item.id}
-                              className={`flex items-start justify-between text-sm ${
-                                idx > 0 ? 'border-t border-slate-200/60 pt-1.5' : ''
-                              }`}
-                            >
-                              <span className="text-slate-800 font-medium min-w-0">
-                                <strong
-                                  className={`font-extrabold mr-1.5 text-base ${
-                                    item.isService ? 'text-purple-600' : 'text-blue-600'
-                                  }`}
-                                >
-                                  {item.quantity}x
-                                </strong>
-                                {item.name}
-                              </span>
-                              {item.detail && (
-                                <span
-                                  className={`text-xs font-semibold ml-2 shrink-0 ${
-                                    item.isService ? 'text-purple-700 font-bold' : 'text-slate-500'
-                                  }`}
-                                >
-                                  {item.detail}
-                                </span>
-                              )}
-                            </div>
-                          ))
-                        ) : (
-                          <p className="text-xs text-slate-400 italic">
-                            Tap to view packing checklist &amp; rider details
-                          </p>
-                        )}
-                      </Link>
-
-                      {/* Payment Badge */}
-                      <div
-                        className={`flex items-center justify-between p-2.5 rounded-xl border ${
-                          paid
-                            ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-                            : 'bg-amber-50 border-amber-200 text-amber-900'
-                        }`}
-                      >
-                        <span className="text-xs font-bold uppercase tracking-wider">
-                          {paid ? 'Paid Online' : 'Pay on Completion'}
-                        </span>
-                        <span
-                          className={`text-sm font-black ${
-                            paid ? 'text-emerald-950' : 'text-amber-950'
-                          }`}
-                        >
-                          {amountLabel}
-                        </span>
-                      </div>
-
-                      {/* Action Buttons: Call / Map / Mark Done */}
-                      <div className="flex items-center gap-2 pt-1 mt-auto">
-                        {safeTel ? (
-                          <a
-                            href={`tel:${safeTel}`}
-                            className="min-w-[48px] min-h-[48px] w-12 h-12 rounded-xl bg-slate-100 border border-slate-200 text-slate-700 flex items-center justify-center active:bg-slate-200 transition"
-                            aria-label="Call Customer"
-                          >
-                            <Phone className="w-5 h-5" />
-                          </a>
-                        ) : (
-                          <span className="min-w-[48px] min-h-[48px] w-12 h-12 rounded-xl bg-slate-100 border border-slate-200 text-slate-300 flex items-center justify-center">
-                            <Phone className="w-5 h-5" />
-                          </span>
-                        )}
-
-                        {destinationAddress ? (
-                          <a
-                            href={`https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(destinationAddress)}`}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="min-w-[48px] min-h-[48px] w-12 h-12 rounded-xl bg-blue-50 border border-blue-200 text-blue-700 flex items-center justify-center active:bg-blue-100 transition"
-                            aria-label="Open Map Navigation"
-                          >
-                            <MapIcon className="w-5 h-5" />
-                          </a>
-                        ) : (
-                          <span className="min-w-[48px] min-h-[48px] w-12 h-12 rounded-xl bg-blue-50/50 border border-blue-100 text-blue-200 flex items-center justify-center">
-                            <MapIcon className="w-5 h-5" />
-                          </span>
-                        )}
-
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => setOtpOrder(order)}
-                          className="flex-1 min-h-[48px] px-3 py-3 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-bold text-sm shadow-md shadow-emerald-500/25 flex items-center justify-center gap-1.5 active:scale-[0.98] transition cursor-pointer disabled:opacity-50"
-                        >
-                          <Check className="w-5 h-5 shrink-0 stroke-[2.5]" />
-                          <span className="truncate">
-                            {isBusy ? 'Updating...' : 'Mark Delivered (OTP)'}
-                          </span>
-                        </button>
-                      </div>
-                    </article>
-                  );
-                })
+                <HistoryOrderList
+                  orders={onTheWayOrders}
+                  statusLabel="In Transit"
+                  getTimestamp={(order) =>
+                    order.shipped_at || order.packed_at || order.updated_at || order.placed_at
+                  }
+                />
               )}
             </div>
           )}
@@ -1000,17 +788,6 @@ export const OrdersListPage: React.FC<OrdersListPageProps> = ({ defaultTab }) =>
             </div>
           </div>
         </div>
-      )}
-      {/* OTP Delivery Verification Modal */}
-      {otpOrder && (
-        <OtpDeliveryModal
-          isOpen={Boolean(otpOrder)}
-          orderId={otpOrder.id}
-          canAdminOverride={canManageAdminActions}
-          onClose={() => setOtpOrder(null)}
-          onVerifyOtp={handleVerifyOtpDelivered}
-          onAdminOverride={handleAdminOverrideDelivered}
-        />
       )}
     </div>
   );

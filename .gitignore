@@ -4,5 +4,45 @@ dist/
 coverage/
 .DS_Store
 *.log
+
+# Environment variables & API secrets
 .env*
 !.env.example
+*.local
+*.secret
+*.secrets
+secrets/
+
+# Android / Mobile release signing keys & keystores
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pepk
+*.key
+*.pem
+*.crt
+*.csr
+*.idsig
+key.properties
+keystore.properties
+signing.properties
+release.properties
+local.properties
+
+# Firebase / Google / Cloud API credentials
+google-services.json
+GoogleService-Info.plist
+*firebase-adminsdk*.json
+*service-account*.json
+*serviceAccount*.json
+credentials.json
+client_secret*.json
+.firebase/
+
+# Android build & release outputs
+*.apk
+*.aab
+*.ap_
+release/
+
