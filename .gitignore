@@ -28,6 +28,7 @@ key.properties
 keystore.properties
 signing.properties
 release.properties
+release-key.json
 local.properties
 
 # Firebase / Google / Cloud API credentials
