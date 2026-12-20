@@ -1,0 +1,22 @@
+User-agent: *
+Allow: /
+Allow: /privacy-policy
+Allow: /terms-of-service
+Allow: /delete-account-policy
+Allow: /refund-policy
+
+Disallow: /orders
+Disallow: /packing
+Disallow: /ready
+Disallow: /dispatch
+Disallow: /dispatched
+Disallow: /history
+Disallow: /delivered
+Disallow: /cancelled
+Disallow: /delivery-partners
+Disallow: /products
+Disallow: /profile
+Disallow: /settings
+Disallow: /notifications
+
+Sitemap: https://order.smartrun.in/sitemap.xml

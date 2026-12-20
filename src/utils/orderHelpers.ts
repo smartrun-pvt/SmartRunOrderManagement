@@ -152,6 +152,57 @@ const CANCELLED_ORDER_STATUSES = new Set([
 
 const COMPLETED_ORDER_STATUSES = new Set(['delivered', 'completed']);
 
+export const TERMINAL_ORDER_STATUSES: readonly string[] = [
+  'delivered',
+  'completed',
+  'cancelled',
+  'canceled',
+  'rejected',
+  'failed',
+];
+
+const TERMINAL_ORDER_STATUS_SET = new Set(TERMINAL_ORDER_STATUSES);
+
+/**
+ * Returns true for active (non-terminal) order statuses, including null/blank/new statuses
+ * so newly inserted orders are never accidentally hidden from the To Pack queue.
+ */
+export function isActiveOrderStatus(status: string | null | undefined): boolean {
+  const norm = (status || '').toLowerCase().trim();
+  if (!norm) return true;
+  return !TERMINAL_ORDER_STATUS_SET.has(norm);
+}
+
+/**
+ * Merges paginated order pages by ID, updating existing entries in place and appending new ones.
+ */
+export function mergeUniqueOrdersById(existing: Order[], incoming: Order[]): Order[] {
+  if (existing.length === 0) return incoming.slice();
+  if (incoming.length === 0) return existing.slice();
+
+  const incomingMap = new Map<string, Order>();
+  for (const order of incoming) {
+    incomingMap.set(order.id, order);
+  }
+
+  const seen = new Set<string>();
+  const merged: Order[] = [];
+
+  for (const order of existing) {
+    const next = incomingMap.get(order.id);
+    merged.push(next ?? order);
+    seen.add(order.id);
+  }
+
+  for (const order of incoming) {
+    if (!seen.has(order.id)) {
+      merged.push(order);
+    }
+  }
+
+  return merged;
+}
+
 const PRE_PICKUP_ORDER_STATUSES = new Set([
   'pending',
   'confirmed',

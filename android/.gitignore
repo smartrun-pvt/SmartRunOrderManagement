@@ -66,6 +66,7 @@ keystore.properties
 signing.properties
 release.properties
 release/
+smartrun-hub-release-key
 
 # External native build folder generated in Android Studio 2.2 and later
 .externalNativeBuild

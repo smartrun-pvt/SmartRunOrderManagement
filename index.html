@@ -13,18 +13,78 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@600;700;800&family=Cormorant+Garamond:ital,wght@0,600;1,600&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-    <title>Smartrun - Warehouse & Order Management</title>
-    <meta name="description" content="Internal order management and packing system for Smartrun warehouse staff." />
-    <meta property="og:title" content="Smartrun" />
-    <meta property="og:description" content="Internal order management and packing system for Smartrun warehouse staff." />
+    <title>Smartrun – Warehouse & Order Fulfillment Portal</title>
+    <meta
+      name="description"
+      content="Manage live warehouse orders, packing checklists, rider dispatch, and delivery tracking in real time with the Smartrun fulfillment portal."
+    />
+    <meta name="robots" content="index, follow" />
+    <meta name="author" content="Smartrun" />
+    <meta
+      name="keywords"
+      content="Smartrun, warehouse management, order fulfillment, packing checklist, rider dispatch, delivery tracking, operations portal"
+    />
+
+    <!-- OpenGraph Social Cards -->
     <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Smartrun" />
+    <meta property="og:locale" content="en_IN" />
+    <meta property="og:title" content="Smartrun – Warehouse & Order Fulfillment Portal" />
+    <meta
+      property="og:description"
+      content="Manage live warehouse orders, packing checklists, rider dispatch, and delivery tracking in real time with the Smartrun fulfillment portal."
+    />
+    <meta property="og:image" content="/icon-512.png" />
+    <meta property="og:image:width" content="512" />
+    <meta property="og:image:height" content="512" />
+    <meta property="og:image:alt" content="Smartrun app icon" />
+
+    <!-- Twitter / X Social Cards -->
     <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Smartrun – Warehouse & Order Fulfillment Portal" />
+    <meta
+      name="twitter:description"
+      content="Manage live warehouse orders, packing checklists, rider dispatch, and delivery tracking in real time with the Smartrun fulfillment portal."
+    />
+    <meta name="twitter:image" content="/icon-512.png" />
+
+    <!-- Dynamic canonical & og:url resolution for SPA routes -->
+    <script>
+      (function () {
+        var canonicalUrl = window.location.origin + window.location.pathname;
+        var link = document.createElement('link');
+        link.rel = 'canonical';
+        link.href = canonicalUrl;
+        document.head.appendChild(link);
+        var ogUrl = document.createElement('meta');
+        ogUrl.setAttribute('property', 'og:url');
+        ogUrl.setAttribute('content', canonicalUrl);
+        document.head.appendChild(ogUrl);
+      })();
+    </script>
+
+    <!-- Schema.org Structured Data (JSON-LD) -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "name": "Smartrun",
+        "applicationCategory": "BusinessApplication",
+        "operatingSystem": "All",
+        "description": "Manage live warehouse orders, packing checklists, rider dispatch, and delivery tracking in real time with the Smartrun fulfillment portal.",
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "INR"
+        }
+      }
+    </script>
 
     <!-- Web App & Favicon Meta Tags -->
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="icon" type="image/png" href="/favicon.png" />
     <link rel="shortcut icon" href="/favicon.ico" />
-    <link rel="apple-touch-icon" href="/favicon.png" />
+    <link rel="apple-touch-icon" href="/icon-192.png" />
     <meta name="theme-color" content="#0f172a" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />

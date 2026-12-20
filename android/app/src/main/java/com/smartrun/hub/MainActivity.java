@@ -3,20 +3,37 @@ package com.smartrun.hub;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.content.ContentResolver;
+import android.graphics.Color;
 import android.media.AudioAttributes;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.view.View;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
+import androidx.activity.EdgeToEdge;
+import androidx.activity.SystemBarStyle;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
 
     public static final String HIGH_PRIORITY_CHANNEL_ID = "smartrun_order_alerts";
 
+    private volatile int lastTopInsetDp = 0;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        // Enable backward-compatible edge-to-edge display (API 24 through Android 15/16+)
+        // with light system bar styling (dark icons on light app surfaces)
+        EdgeToEdge.enable(
+            this,
+            SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
+            SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+        );
+
         super.onCreate(savedInstanceState);
 
         // 1. Configure WebView to allow immediate audio playback without requiring gesture
@@ -30,44 +47,65 @@ public class MainActivity extends BridgeActivity {
             e.printStackTrace();
         }
 
-        // 2. Ensure Android status bar (time, battery, network line) does not obscure top navbar
-        try {
-            int resourceId = getResources().getIdentifier("status_bar_height", "dimen", "android");
-            int statusBarHeightPx = resourceId > 0 ? getResources().getDimensionPixelSize(resourceId) : 0;
+        // 2. Handle edge-to-edge system bar & display cutout insets safely across all Android versions
+        applyEdgeToEdgeInsets();
+
+        // 3. Create high priority notification channel with our app's custom loud sound file
+        createNotificationChannel();
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        if (lastTopInsetDp > 0) {
+            pushStatusBarInsetToWebView(lastTopInsetDp);
+        }
+    }
+
+    private void applyEdgeToEdgeInsets() {
+        final View rootView = findViewById(android.R.id.content);
+        if (rootView == null) return;
+
+        ViewCompat.setOnApplyWindowInsetsListener(rootView, (view, windowInsets) -> {
+            Insets insets = windowInsets.getInsets(
+                WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
+            );
+
+            // Pad left/right (landscape cutouts) and bottom (gesture / 3-button navigation bar)
+            // natively so no screen or footer is obscured. Keep top padding at 0 so the header
+            // background renders seamlessly edge-to-edge behind the transparent status bar while
+            // CSS safe-area (--android-status-bar-gap) pads the header content.
+            view.setPadding(insets.left, 0, insets.right, insets.bottom);
+
             float density = getResources().getDisplayMetrics().density;
-            final int statusBarHeightDp = density > 0 ? Math.round(statusBarHeightPx / density) : 32;
+            int topInsetDp = density > 0 ? Math.round(insets.top / density) : 0;
+            lastTopInsetDp = topInsetDp;
+            pushStatusBarInsetToWebView(topInsetDp);
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                // Ensure dark status bar icons on light background so phone time, battery, network line are crisp & visible
-                if (getWindow().getInsetsController() != null) {
-                    getWindow().getInsetsController().setSystemBarsAppearance(
-                        android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS,
-                        android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                    );
-                }
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                android.view.View decor = getWindow().getDecorView();
-                decor.setSystemUiVisibility(decor.getSystemUiVisibility() | android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
-            }
+            return windowInsets;
+        });
 
+        ViewCompat.requestApplyInsets(rootView);
+    }
+
+    private void pushStatusBarInsetToWebView(final int topInsetDp) {
+        try {
             if (this.bridge != null && this.bridge.getWebView() != null) {
-                this.bridge.getWebView().post(new Runnable() {
-                    @Override
-                    public void run() {
-                        try {
-                            String js = "document.documentElement.style.setProperty('--android-status-bar-gap', '" + statusBarHeightDp + "px');" +
-                                        "document.documentElement.classList.add('is-android-app');";
-                            bridge.getWebView().evaluateJavascript(js, null);
-                        } catch (Exception ignored) {}
+                this.bridge.getWebView().post(() -> {
+                    try {
+                        String js =
+                            "document.documentElement.style.setProperty('--android-status-bar-gap', '" +
+                            topInsetDp +
+                            "px');" +
+                            "document.documentElement.classList.add('is-android-app');";
+                        bridge.getWebView().evaluateJavascript(js, null);
+                    } catch (Exception ignored) {
                     }
                 });
             }
         } catch (Exception e) {
             e.printStackTrace();
         }
-
-        // 3. Create high priority notification channel with our app's custom loud sound file
-        createNotificationChannel();
     }
 
     private void createNotificationChannel() {
@@ -81,7 +119,8 @@ public class MainActivity extends BridgeActivity {
                 // Delete old channel if exists to ensure newly set custom sound takes effect
                 try {
                     notificationManager.deleteNotificationChannel(HIGH_PRIORITY_CHANNEL_ID);
-                } catch (Exception ignored) {}
+                } catch (Exception ignored) {
+                }
 
                 Uri soundUri = Uri.parse(ContentResolver.SCHEME_ANDROID_RESOURCE + "://" + getPackageName() + "/" + R.raw.smartrun_order_alert);
                 AudioAttributes audioAttributes = new AudioAttributes.Builder()

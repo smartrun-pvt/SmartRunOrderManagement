@@ -1,8 +1,11 @@
-import {StrictMode} from 'react';
-import {createRoot} from 'react-dom/client';
+import { StrictMode } from 'react';
+import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
 import { initSafeArea } from './utils/safeArea';
+import { AppErrorBoundary } from './components/AppErrorBoundary';
+import { ConfigErrorScreen } from './components/ConfigErrorScreen';
+import { isSupabaseConfigured, missingSupabaseEnvVars } from './lib/supabaseClient';
 
 // Initialize safe area headroom for Android app and mobile screens
 initSafeArea();
@@ -45,6 +48,12 @@ if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <App />
-  </StrictMode>,
+    <AppErrorBoundary>
+      {isSupabaseConfigured ? (
+        <App />
+      ) : (
+        <ConfigErrorScreen missingVars={missingSupabaseEnvVars} />
+      )}
+    </AppErrorBoundary>
+  </StrictMode>
 );

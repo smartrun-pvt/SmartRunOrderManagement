@@ -17,6 +17,7 @@ import {
   formatErrorMessage,
   matchesOrderFilter,
   matchesOrderSearchQuery,
+  mergeUniqueOrdersById,
   type OrderFilterOption,
 } from '../utils/orderHelpers';
 import {
@@ -39,6 +40,7 @@ import { HistoryOrderList, HistoryOrderListSkeleton } from '../components/Histor
 type OrderTab = 'to-pack' | 'on-the-way';
 
 const TAB_ORDER: OrderTab[] = ['to-pack', 'on-the-way'];
+const ACTIVE_ORDERS_PAGE_SIZE = 100;
 
 const TO_PACK_FILTER_OPTIONS: FilterOptionItem[] = [
   { value: 'all', label: 'All Orders' },
@@ -195,7 +197,9 @@ export const OrdersListPage: React.FC<OrdersListPageProps> = ({ defaultTab }) =>
   const [searchQuery, setSearchQuery] = useState('');
   const [filterOption, setFilterOption] = useState<OrderFilterOption>('all');
   const [loading, setLoading] = useState<boolean>(true);
+  const [loadingMore, setLoadingMore] = useState<boolean>(false);
   const [refreshing, setRefreshing] = useState<boolean>(false);
+  const [totalActiveCount, setTotalActiveCount] = useState<number>(0);
   const [error, setError] = useState<string | null>(null);
   const [fromCache, setFromCache] = useState<boolean>(false);
   const [processingId, setProcessingId] = useState<string | null>(null);
@@ -203,6 +207,7 @@ export const OrdersListPage: React.FC<OrdersListPageProps> = ({ defaultTab }) =>
     id: string;
     shortId: string;
   } | null>(null);
+  const pageRef = useRef(1);
   const isFetchingRef = useRef(false);
   const pendingRefetchRef = useRef(false);
   const isMountedRef = useRef(true);
@@ -309,12 +314,19 @@ export const OrdersListPage: React.FC<OrdersListPageProps> = ({ defaultTab }) =>
 
     let shouldRefetch = false;
     try {
+      const targetSize = Math.min(
+        Math.max(1, pageRef.current) * ACTIVE_ORDERS_PAGE_SIZE,
+        1000
+      );
       const result = await fetchOrdersList({
+        activeOnly: true,
         sortBy: 'placed_at_desc',
-        pageSize: 500,
+        page: 1,
+        pageSize: targetSize,
       });
       if (!isMountedRef.current) return;
       setOrders(result.orders || []);
+      setTotalActiveCount(result.totalCount ?? (result.orders || []).length);
       setFromCache(result.fromCache);
     } catch (err) {
       if (!isMountedRef.current) return;
@@ -337,6 +349,35 @@ export const OrdersListPage: React.FC<OrdersListPageProps> = ({ defaultTab }) =>
       void loadOrders(true);
     }
   }, [showToast]);
+
+  const handleLoadMore = useCallback(async () => {
+    if (loadingMore || isFetchingRef.current || fromCache) return;
+    const nextPage = pageRef.current + 1;
+    setLoadingMore(true);
+    setError(null);
+    try {
+      const result = await fetchOrdersList({
+        activeOnly: true,
+        sortBy: 'placed_at_desc',
+        page: nextPage,
+        pageSize: ACTIVE_ORDERS_PAGE_SIZE,
+      });
+      if (!isMountedRef.current) return;
+      pageRef.current = nextPage;
+      setOrders((prev) => mergeUniqueOrdersById(prev, result.orders || []));
+      setTotalActiveCount(result.totalCount ?? totalActiveCount);
+      setFromCache(result.fromCache);
+    } catch (err) {
+      if (!isMountedRef.current) return;
+      const msg = formatErrorMessage(err, 'Failed to load more orders.');
+      setError(msg);
+      showToast(msg, 'error');
+    } finally {
+      if (isMountedRef.current) {
+        setLoadingMore(false);
+      }
+    }
+  }, [fromCache, loadingMore, showToast, totalActiveCount]);
 
   useEffect(() => {
     loadOrders(false);
@@ -877,6 +918,24 @@ export const OrdersListPage: React.FC<OrdersListPageProps> = ({ defaultTab }) =>
                   }
                 />
               )}
+            </div>
+          )}
+
+          {!fromCache && orders.length < totalActiveCount && (
+            <div className="pt-1 pb-2 flex flex-col items-center gap-2">
+              <p className="text-xs text-slate-500">
+                Showing {orders.length} of {totalActiveCount} active orders
+              </p>
+              <button
+                type="button"
+                id="btn-load-more-orders"
+                onClick={handleLoadMore}
+                disabled={loadingMore}
+                className="inline-flex items-center gap-2 px-5 py-2.5 bg-white hover:bg-slate-50 text-slate-800 text-xs font-bold rounded-xl border border-slate-200 shadow-2xs active:scale-95 transition cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingMore ? 'animate-spin' : ''}`} />
+                <span>{loadingMore ? 'Loading...' : 'Load more orders'}</span>
+              </button>
             </div>
           )}
         </div>

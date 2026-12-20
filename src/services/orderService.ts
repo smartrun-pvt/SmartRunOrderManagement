@@ -3,7 +3,9 @@ import { withSkewRetry } from '../utils/supabaseHelper';
 import {
   classifyOrderSearch,
   formatErrorMessage,
+  isActiveOrderStatus,
   isBrowserOffline,
+  TERMINAL_ORDER_STATUSES,
 } from '../utils/orderHelpers';
 import { Order, OrderItem, OrderFilters, OrderStatus, OrderDashboardStats } from '../types';
 import { fetchAllAssignedDeliveries, fetchDeliveryByOrderId } from './deliveryService';
@@ -96,6 +98,7 @@ export async function fetchOrdersList(
   const {
     status = 'all',
     statusIn,
+    activeOnly = false,
     paymentStatus = 'all',
     paymentMethod = 'all',
     dateRange = 'all',
@@ -115,9 +118,15 @@ export async function fetchOrdersList(
 
   if (isBrowserOffline()) {
     const cached = readOfflineSnapshot();
+    const filtered = filterCachedOrdersOffline(cached, {
+      status,
+      statusIn,
+      activeOnly,
+      searchQuery,
+    });
     return {
-      orders: filterCachedOrdersOffline(cached, { status, statusIn, searchQuery }),
-      totalCount: cached.length,
+      orders: filtered,
+      totalCount: filtered.length,
       fromCache: true,
     };
   }
@@ -133,6 +142,10 @@ export async function fetchOrdersList(
     } else if (status !== 'all') {
       const variants = getStatusVariants(status);
       query = variants.length > 1 ? query.in('status', variants) : query.eq('status', variants[0]);
+    } else if (activeOnly) {
+      query = query.or(
+        `status.is.null,status.not.in.(${TERMINAL_ORDER_STATUSES.join(',')})`
+      );
     }
 
     if (paymentStatus !== 'all') {
@@ -266,9 +279,15 @@ export async function fetchOrdersList(
   } catch (err) {
     if (isNetworkFailure(err) && isBrowserOffline()) {
       const cached = readOfflineSnapshot();
+      const filtered = filterCachedOrdersOffline(cached, {
+        status,
+        statusIn,
+        activeOnly,
+        searchQuery,
+      });
       return {
-        orders: filterCachedOrdersOffline(cached, { status, statusIn, searchQuery }),
-        totalCount: cached.length,
+        orders: filtered,
+        totalCount: filtered.length,
         fromCache: true,
       };
     }
@@ -278,13 +297,15 @@ export async function fetchOrdersList(
 
 function filterCachedOrdersOffline(
   orders: Order[],
-  criteria: { status: string; statusIn?: OrderStatus[]; searchQuery?: string }
+  criteria: { status: string; statusIn?: OrderStatus[]; activeOnly?: boolean; searchQuery?: string }
 ): Order[] {
   const q = classifyOrderSearch(criteria.searchQuery);
   return orders.filter((o) => {
     if (criteria.statusIn && criteria.statusIn.length > 0) {
       if (!criteria.statusIn.includes(o.status)) return false;
     } else if (criteria.status !== 'all' && o.status !== criteria.status) {
+      return false;
+    } else if (criteria.activeOnly && !isActiveOrderStatus(o.status)) {
       return false;
     }
 

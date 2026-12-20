@@ -12,6 +12,8 @@ import {
   classifyOrderTab,
   matchesOrderSearchQuery,
   matchesOrderFilter,
+  isActiveOrderStatus,
+  mergeUniqueOrdersById,
 } from './orderHelpers';
 
 describe('sanitizeSearchTerm', () => {
@@ -374,5 +376,60 @@ describe('matchesOrderFilter', () => {
     assert.equal(matchesOrderFilter({}, 'today', threeDaysAgoIso, fixedNow), false);
     assert.equal(matchesOrderFilter({}, 'last7', threeDaysAgoIso, fixedNow), true);
     assert.equal(matchesOrderFilter({}, 'last7', tenDaysAgoIso, fixedNow), false);
+  });
+});
+
+describe('isActiveOrderStatus', () => {
+  it('excludes terminal delivered, completed, cancelled, rejected, and failed statuses', () => {
+    assert.equal(isActiveOrderStatus('delivered'), false);
+    assert.equal(isActiveOrderStatus('completed'), false);
+    assert.equal(isActiveOrderStatus('cancelled'), false);
+    assert.equal(isActiveOrderStatus('canceled'), false);
+    assert.equal(isActiveOrderStatus('rejected'), false);
+    assert.equal(isActiveOrderStatus('failed'), false);
+    assert.equal(isActiveOrderStatus('DELIVERED'), false);
+  });
+
+  it('keeps active, null, blank, and custom pre-completion statuses', () => {
+    assert.equal(isActiveOrderStatus('pending'), true);
+    assert.equal(isActiveOrderStatus('confirmed'), true);
+    assert.equal(isActiveOrderStatus('packing'), true);
+    assert.equal(isActiveOrderStatus('packed'), true);
+    assert.equal(isActiveOrderStatus('shipped'), true);
+    assert.equal(isActiveOrderStatus(null), true);
+    assert.equal(isActiveOrderStatus(''), true);
+    assert.equal(isActiveOrderStatus('awaiting_pickup'), true);
+  });
+});
+
+describe('mergeUniqueOrdersById', () => {
+  const baseOrder = (id: string, status: any = 'pending') =>
+    ({
+      id,
+      status,
+      total_amount: 100,
+      subtotal: 100,
+      pincode: '700156',
+      placed_at: '2026-12-20T00:00:00Z',
+      recipient_name: 'Test',
+      recipient_phone: '9999999999',
+      address_line1: 'Street 1',
+      city: 'Kolkata',
+      state: 'WB',
+    });
+
+  it('updates matching IDs in place and appends unseen orders without duplicates', () => {
+    const merged = mergeUniqueOrdersById(
+      [baseOrder('a', 'pending'), baseOrder('b', 'packing')],
+      [baseOrder('b', 'packed'), baseOrder('c', 'pending')]
+    );
+    assert.deepEqual(
+      merged.map((o) => ({ id: o.id, status: o.status })),
+      [
+        { id: 'a', status: 'pending' },
+        { id: 'b', status: 'packed' },
+        { id: 'c', status: 'pending' },
+      ]
+    );
   });
 });

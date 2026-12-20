@@ -1,21 +1,33 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# R8 / ProGuard rules for SmartRun HUB (Capacitor 8 + Firebase Messaging)
+# Keeps only reflection/bridge entrypoints so R8 can aggressively optimize and obfuscate DEX code.
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+# Preserve stack trace line numbers while hiding local source filenames
+-keepattributes SourceFile,LineNumberTable
+-renamesourcefileattribute SourceFile
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+# Preserve runtime annotations and generic signatures needed by Capacitor/JSON serialization
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# App entrypoints referenced by AndroidManifest.xml
+-keep public class com.smartrun.hub.MainActivity { *; }
+-keep public class com.smartrun.hub.SmartRunFirebaseMessagingService { *; }
+
+# Keep WebView JavaScript bridge methods exposed to the web app
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
+
+# Keep Capacitor plugins and plugin method annotations accessed via reflection
+-keep @com.getcapacitor.annotation.CapacitorPlugin class * { *; }
+-keepclassmembers class * extends com.getcapacitor.Plugin {
+    @com.getcapacitor.PluginMethod public *;
+    @com.getcapacitor.annotation.PermissionCallback *;
+    @com.getcapacitor.annotation.ActivityCallback *;
+}
+-keep public class * extends com.getcapacitor.Plugin {
+    public <init>();
+}
+-keepclassmembers class * extends com.getcapacitor.BridgeActivity { *; }
+
+# Keep custom Notification/Push classes used dynamically by Capacitor plugins
+-keep class * extends com.getcapacitor.PluginResult { *; }

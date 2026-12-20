@@ -30,6 +30,8 @@ signing.properties
 release.properties
 release-key.json
 local.properties
+smartrun-hub-release-key
+**/smartrun-hub-release-key
 
 # Firebase / Google / Cloud API credentials
 google-services.json
