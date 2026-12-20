@@ -183,12 +183,13 @@ npm run cap:doctor
 
 ### Android Release Build
 
-Current Android version in `android/app/build.gradle`: **`versionCode 3` / `versionName "1.2"`** (with R8 full-mode obfuscation, `shrinkResources true`, and AndroidX `EdgeToEdge`).
+Current Android version in `android/app/build.gradle`: **`versionCode 4` / `versionName "1.3"`** (with R8 full-mode obfuscation, `shrinkResources true`, `ndk.debugSymbolLevel 'SYMBOL_TABLE'`, and AndroidX `EdgeToEdge`).
 
-1. Build & sync the latest web bundle: `npm run cap:sync`
-2. Open Android Studio: `npm run cap:open:android`
-3. Generate a signed App Bundle (`.aab`) or APK using your release keystore.
-4. **Keep signing keys private:** `smartrun-hub-release-key` and `google-services.json` are excluded in `.gitignore`—keep backups outside version control.
+1. Ensure `.env.local` exists in the project root with `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` (and `VITE_GOOGLE_MAPS_API_KEY` if using live maps), or run `vercel env pull .env.local`. Local Android builds do **not** inherit Vercel hosting variables automatically.
+2. Build & sync the latest web bundle: `npm run cap:sync` (automatically runs `scripts/check-cap-env.mjs` so missing Supabase variables fail before creating a broken `.aab`).
+3. Open Android Studio: `npm run cap:open:android` (ensure **NDK (Side by side)** is installed under **Tools → SDK Manager → SDK Tools** so native debug symbols are bundled automatically into the `.aab`).
+4. Generate a signed App Bundle (`.aab`) or APK using your release keystore.
+5. **Keep signing keys private:** `smartrun-hub-release-key` and `google-services.json` are excluded in `.gitignore`—keep backups outside version control.
 
 ---
 
