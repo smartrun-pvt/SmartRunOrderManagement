@@ -108,9 +108,9 @@ All columns below have been verified present on the live backend:
   - `MainActivity.java`: sets `setMediaPlaybackRequiresUserGesture(false)`, light status bar icons, injects `--android-status-bar-gap` + `.is-android-app`, creates `smartrun_order_alerts` high-priority channel.
   - `SmartRunFirebaseMessagingService.java`: builds background alarm-category notifications with `R.raw.smartrun_order_alert`.
 - `AndroidManifest.xml` includes `INTERNET`, `ACCESS_NETWORK_STATE`, `CAMERA` (optional feature), `POST_NOTIFICATIONS`, `VIBRATE`, `WAKE_LOCK`, `RECEIVE_BOOT_COMPLETED`.
-- Release builds (`android/app/build.gradle`) enable R8 full mode (`minifyEnabled true`, `shrinkResources true`, `proguard-android-optimize.txt`, `android.enableR8.fullMode=true` in `gradle.properties`) with targeted rules in `android/app/proguard-rules.pro` and raw sound protection in `android/app/src/main/res/raw/keep.xml`.
+- Release builds (`android/app/build.gradle`) enable R8 full mode (`minifyEnabled true`, `shrinkResources true`, `proguard-android-optimize.txt`, `android.enableR8.fullMode=true` in `gradle.properties`) with targeted rules in `android/app/proguard-rules.pro`, raw sound protection in `android/app/src/main/res/raw/keep.xml`, and `ndk.debugSymbolLevel 'SYMBOL_TABLE'` for Google Play native crash/ANR symbolication.
 - `MainActivity.java` calls `EdgeToEdge.enable(...)` with `SystemBarStyle.light(TRANSPARENT, TRANSPARENT)` and handles `WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()` via `ViewCompat.setOnApplyWindowInsetsListener` (native left/right/bottom padding + CSS `--android-status-bar-gap` for top inset).
-- Run `npm run cap:sync` before Android builds so `@capacitor/local-notifications` is registered in generated Gradle files (`android/capacitor.settings.gradle` & `android/app/capacitor.build.gradle`).
+- Run `npm run cap:sync` before Android builds so `@capacitor/local-notifications` is registered in generated Gradle files (`android/capacitor.settings.gradle` & `android/app/capacitor.build.gradle`). `cap:sync` runs `scripts/check-cap-env.mjs` first to verify `VITE_SUPABASE_URL` / `VITE_SUPABASE_ANON_KEY` are present in `.env.local` (or shell env) so `.aab` builds cannot silently ship empty config. `cap:sync` runs `scripts/check-cap-env.mjs` first to verify `VITE_SUPABASE_URL` / `VITE_SUPABASE_ANON_KEY` are present in `.env.local` (or shell env) so `.aab` builds cannot silently ship empty config.
 
 ---
 
@@ -118,7 +118,7 @@ All columns below have been verified present on the live backend:
 
 - **Missing env vars fallback:** `src/lib/supabaseClient.ts` exports `isSupabaseConfigured` and `missingSupabaseEnvVars`; `src/main.tsx` renders `ConfigErrorScreen` instead of throwing a blank white page. `AppErrorBoundary` catches runtime render crashes. `vite.config.ts` resolves Vercel's auto-linked `SUPABASE_*` / `NEXT_PUBLIC_SUPABASE_*` public vars automatically.
 - **Active queue pagination:** `OrdersListPage` queries `activeOnly: true` (excluding terminal delivered/completed/cancelled/rejected/failed statuses at the database level) in pages of 100 (`Load more orders` button when more exist) so historical orders never hide active ones.
-- **Android version & keystore:** `android/app/build.gradle` is at `versionCode 3` / `versionName "1.2"`. `smartrun-hub-release-key` is now explicitly ignored in `.gitignore` and `android/.gitignore`.
+- **Android version & keystore:** `android/app/build.gradle` is at `versionCode 4` / `versionName "1.3"`. `smartrun-hub-release-key` is now explicitly ignored in `.gitignore` and `android/.gitignore`.
 - **Build artifacts:** `dist/` and `android/app/src/main/assets/public/` are gitignored compiled outputs.
 
 ---

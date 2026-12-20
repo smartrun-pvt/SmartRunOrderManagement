@@ -7,7 +7,7 @@ interface ConfigErrorScreenProps {
 
 export const ConfigErrorScreen: React.FC<ConfigErrorScreenProps> = ({ missingVars }) => {
   return (
-    <main className="min-h-screen bg-[#fdfdfc] flex flex-col items-center justify-center p-6 text-[#1a1a18]">
+    <main className="min-h-screen bg-[#fdfdfc] flex flex-col items-center justify-center p-6 pt-safe pb-safe text-[#1a1a18]">
       <div className="max-w-md w-full bg-white border border-slate-200 rounded-2xl p-8 text-center space-y-5 shadow-xs">
         <div className="w-12 h-12 rounded-full bg-amber-50 border border-amber-200 flex items-center justify-center mx-auto">
           <AlertCircle className="w-6 h-6 text-amber-600" />
@@ -41,7 +41,7 @@ export const ConfigErrorScreen: React.FC<ConfigErrorScreenProps> = ({ missingVar
         )}
 
         <p className="text-xs text-slate-500 leading-relaxed">
-          Add these variables in your hosting settings (or link the Supabase integration), then redeploy the app.
+          For web, add these variables in your hosting settings and redeploy. For Android builds, add them to <span className="font-mono-code">.env.local</span>, run <span className="font-mono-code">npm run cap:sync</span>, and rebuild the app.
         </p>
 
         <button
