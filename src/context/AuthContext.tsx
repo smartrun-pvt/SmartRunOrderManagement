@@ -1,9 +1,15 @@
 import React, { createContext, useContext, useEffect, useState, useRef, useCallback } from 'react';
+import { Capacitor } from '@capacitor/core';
+import { App as CapacitorApp } from '@capacitor/app';
+import { Browser } from '@capacitor/browser';
 import { supabase } from '../lib/supabaseClient';
 import { AdminCheck, AdminRole } from '../types';
 import { checkAdminMembership } from '../utils/adminAuth';
 import { clearAdminLocalStorage, isPrivilegedRole } from '../utils/orderHelpers';
 import { getRegisteredPushToken, setRegisteredPushToken } from '../utils/pushTokenStore';
+
+const ALLOWED_GOOGLE_AUTH_ORIGIN = 'https://order.smartrun.in';
+const NATIVE_OAUTH_REDIRECT_URL = 'com.smartrun.hub://login-callback';
 
 interface AuthContextType {
   user: any | null;
@@ -37,6 +43,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const seqRef = useRef<number>(0);
   const isMountedRef = useRef<boolean>(true);
   const verifiedUserIdRef = useRef<string | null>(null);
+  const handledOAuthUrlRef = useRef<string | null>(null);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -157,6 +164,102 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, [handleSession]);
 
+  // Handle native Android OAuth deep link callback (com.smartrun.hub://login-callback)
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+
+    let disposed = false;
+    let removeListener: (() => Promise<void>) | null = null;
+
+    const processOAuthDeepLink = async (rawUrl: string) => {
+      if (!rawUrl || !rawUrl.startsWith(NATIVE_OAUTH_REDIRECT_URL)) return;
+      if (handledOAuthUrlRef.current === rawUrl) return;
+      handledOAuthUrlRef.current = rawUrl;
+
+      try {
+        await Browser.close();
+      } catch {
+        // Browser tab may already be closed
+      }
+
+      try {
+        const parsed = new URL(rawUrl);
+        const hashParams = new URLSearchParams(parsed.hash.startsWith('#') ? parsed.hash.slice(1) : parsed.hash);
+        const queryParams = parsed.searchParams;
+
+        const oauthError =
+          queryParams.get('error_description') ||
+          hashParams.get('error_description') ||
+          queryParams.get('error') ||
+          hashParams.get('error');
+
+        if (oauthError) {
+          if (isMountedRef.current && !disposed) {
+            setVerificationError(decodeURIComponent(oauthError.replace(/\+/g, ' ')));
+            setLoading(false);
+          }
+          return;
+        }
+
+        const code = queryParams.get('code');
+        if (code) {
+          const { error } = await supabase.auth.exchangeCodeForSession(code);
+          if (error && isMountedRef.current && !disposed) {
+            setVerificationError(error.message || 'Google sign-in could not be completed.');
+            setLoading(false);
+          }
+          return;
+        }
+
+        const accessToken = hashParams.get('access_token');
+        const refreshToken = hashParams.get('refresh_token');
+        if (accessToken && refreshToken) {
+          const { error } = await supabase.auth.setSession({
+            access_token: accessToken,
+            refresh_token: refreshToken,
+          });
+          if (error && isMountedRef.current && !disposed) {
+            setVerificationError(error.message || 'Google sign-in could not be completed.');
+            setLoading(false);
+          }
+        }
+      } catch (err: any) {
+        if (isMountedRef.current && !disposed) {
+          setVerificationError(err?.message || 'Failed to complete Google sign-in.');
+          setLoading(false);
+        }
+      }
+    };
+
+    CapacitorApp.addListener('appUrlOpen', ({ url }) => {
+      void processOAuthDeepLink(url);
+    })
+      .then((handle) => {
+        if (disposed) {
+          void handle.remove();
+        } else {
+          removeListener = () => handle.remove();
+        }
+      })
+      .catch(() => {});
+
+    // Handle cold launch via OAuth deep link
+    CapacitorApp.getLaunchUrl()
+      .then((launch) => {
+        if (launch?.url && !disposed) {
+          void processOAuthDeepLink(launch.url);
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      disposed = true;
+      if (removeListener) {
+        void removeListener();
+      }
+    };
+  }, []);
+
   const retryAdminCheck = useCallback(async (): Promise<AdminCheck> => {
     let targetUserId = user?.id;
     if (!targetUserId) {
@@ -226,11 +329,40 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const ALLOWED_GOOGLE_AUTH_ORIGIN = 'https://order.smartrun.in';
-
   const loginWithGoogle = async () => {
     try {
       setVerificationError(null);
+
+      // Native Android APK: open Google OAuth in Chrome Custom Tab (required by Google
+      // because embedded WebViews block OAuth) and return via deep link.
+      if (Capacitor.isNativePlatform()) {
+        const { data, error } = await supabase.auth.signInWithOAuth({
+          provider: 'google',
+          options: {
+            redirectTo: NATIVE_OAUTH_REDIRECT_URL,
+            skipBrowserRedirect: true,
+          },
+        });
+
+        if (error) {
+          return {
+            success: false,
+            error: error.message || 'Failed to sign in with Google.',
+          };
+        }
+
+        if (!data?.url) {
+          return {
+            success: false,
+            error: 'Could not start Google sign-in. Please try again.',
+          };
+        }
+
+        await Browser.open({ url: data.url });
+        return { success: true };
+      }
+
+      // Web browser: restrict Google OAuth strictly to the production web origin
       const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
       if (currentOrigin !== ALLOWED_GOOGLE_AUTH_ORIGIN) {
         return {

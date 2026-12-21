@@ -1,5 +1,7 @@
 package com.smartrun.hub;
 
+import android.app.ActivityManager;
+import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
@@ -9,28 +11,38 @@ import android.content.Intent;
 import android.media.AudioAttributes;
 import android.net.Uri;
 import android.os.Build;
+import android.os.PowerManager;
 import android.util.Log;
 import androidx.annotation.NonNull;
 import androidx.core.app.NotificationCompat;
+import com.capacitorjs.plugins.pushnotifications.PushNotificationsPlugin;
 import com.google.firebase.messaging.FirebaseMessagingService;
 import com.google.firebase.messaging.RemoteMessage;
 
+import java.util.List;
 import java.util.Map;
 
 /**
- * Handles incoming Firebase Cloud Messaging push notifications even when the app is completely CLOSED or in background.
- * Overwrites standard phone notification sounds with our custom warehouse loud ringing bell: res/raw/smartrun_order_alert.wav
+ * Single owner of com.google.firebase.MESSAGING_EVENT for SmartRun HUB.
+ * - Forwards token refreshes and foreground messages to Capacitor PushNotificationsPlugin.
+ * - Wakes the device and rings loudly with res/raw/smartrun_order_alert.wav even when
+ *   the app is backgrounded or completely closed (requires high-priority FCM data payloads).
  */
 public class SmartRunFirebaseMessagingService extends FirebaseMessagingService {
 
     private static final String TAG = "SmartRunFCM";
-    public static final String CHANNEL_ID = "smartrun_order_alerts";
+    public static final String LEGACY_CHANNEL_ID = "smartrun_order_alerts";
+    public static final String CHANNEL_ID = "smartrun_order_alerts_v2";
 
     @Override
     public void onNewToken(@NonNull String token) {
         super.onNewToken(token);
-        Log.d(TAG, "New FCM Device Registration Token: " + token);
-        // Token is stored on client side and synced with Supabase device_tokens
+        Log.d(TAG, "New FCM Device Registration Token received");
+        try {
+            PushNotificationsPlugin.onNewToken(token);
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed forwarding FCM token to Capacitor plugin", t);
+        }
     }
 
     @Override
@@ -38,20 +50,28 @@ public class SmartRunFirebaseMessagingService extends FirebaseMessagingService {
         super.onMessageReceived(remoteMessage);
         Log.d(TAG, "FCM message received from: " + remoteMessage.getFrom());
 
+        // Forward to Capacitor JS listeners when the WebView is running
+        boolean foregroundHandled = false;
+        boolean inForeground = isAppInForeground();
+        try {
+            PushNotificationsPlugin.sendRemoteMessage(remoteMessage);
+            foregroundHandled = inForeground;
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed forwarding FCM message to Capacitor plugin", t);
+        }
+
         Map<String, String> data = remoteMessage.getData();
-        String title = "⚡ New Order Received!";
+        String title = "New Order Received!";
         String body = "An incoming order is waiting for fulfillment. Tap to open and pack.";
         String orderId = null;
 
-        // Check if message has data payload
         if (data != null && !data.isEmpty()) {
-            if (data.containsKey("title")) title = data.get("title");
-            if (data.containsKey("body")) body = data.get("body");
-            if (data.containsKey("order_id")) orderId = data.get("order_id");
-            if (data.containsKey("orderId")) orderId = data.get("orderId");
+            if (data.containsKey("title") && data.get("title") != null) title = data.get("title");
+            if (data.containsKey("body") && data.get("body") != null) body = data.get("body");
+            if (data.containsKey("order_id") && data.get("order_id") != null) orderId = data.get("order_id");
+            if (data.containsKey("orderId") && data.get("orderId") != null) orderId = data.get("orderId");
         }
 
-        // Check if message has notification payload
         if (remoteMessage.getNotification() != null) {
             if (remoteMessage.getNotification().getTitle() != null) {
                 title = remoteMessage.getNotification().getTitle();
@@ -61,52 +81,107 @@ public class SmartRunFirebaseMessagingService extends FirebaseMessagingService {
             }
         }
 
-        showIncomingOrderNotification(title, body, orderId);
+        // When the app is actively open, NotificationContext already handles the continuous
+        // ringing alarm, popup banner, and heads-up alert without duplicating system banners.
+        if (foregroundHandled && orderId != null && !orderId.trim().isEmpty()) {
+            return;
+        }
+
+        // Briefly wake CPU when backgrounded or closed so the ringing alert fires promptly
+        PowerManager.WakeLock wakeLock = null;
+        if (!inForeground) {
+            try {
+                PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                if (pm != null) {
+                    wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SmartRun:OrderAlertWakeLock");
+                    wakeLock.acquire(5000L);
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "WakeLock acquisition skipped", e);
+            }
+        }
+
+        try {
+            showIncomingOrderNotification(title, body, orderId);
+        } finally {
+            if (wakeLock != null && wakeLock.isHeld()) {
+                try {
+                    wakeLock.release();
+                } catch (Exception ignored) {
+                }
+            }
+        }
+    }
+
+    private boolean isAppInForeground() {
+        try {
+            ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
+            if (am == null) return false;
+            List<ActivityManager.RunningAppProcessInfo> processes = am.getRunningAppProcesses();
+            if (processes == null) return false;
+            String pkg = getPackageName();
+            for (ActivityManager.RunningAppProcessInfo info : processes) {
+                if (info.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+                        && pkg.equals(info.processName)) {
+                    return true;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return false;
     }
 
     private void showIncomingOrderNotification(String title, String body, String orderId) {
         NotificationManager notificationManager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
         if (notificationManager == null) return;
 
-        // Custom Sound URI pointing to app's own sound file in res/raw/smartrun_order_alert
-        Uri soundUri = Uri.parse(ContentResolver.SCHEME_ANDROID_RESOURCE + "://" + getPackageName() + "/" + R.raw.smartrun_order_alert);
+        Uri soundUri = Uri.parse(
+                ContentResolver.SCHEME_ANDROID_RESOURCE + "://" + getPackageName() + "/" + R.raw.smartrun_order_alert
+        );
 
-        // Ensure high priority notification channel with our custom sound override exists
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            AudioAttributes audioAttributes = new AudioAttributes.Builder()
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                    .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
-                    .build();
+            try {
+                notificationManager.deleteNotificationChannel(LEGACY_CHANNEL_ID);
+            } catch (Exception ignored) {
+            }
 
-            NotificationChannel channel = new NotificationChannel(
-                    CHANNEL_ID,
-                    "SmartRun Order Alerts",
-                    NotificationManager.IMPORTANCE_HIGH
-            );
-            channel.setDescription("High-priority loud audible alerts and popup notifications for incoming warehouse orders");
-            channel.enableLights(true);
-            channel.enableVibration(true);
-            channel.setVibrationPattern(new long[]{0, 600, 250, 600, 250, 800});
-            channel.setSound(soundUri, audioAttributes);
-            channel.setLockscreenVisibility(android.app.Notification.VISIBILITY_PUBLIC);
-            channel.setBypassDnd(true); // Bypass Do Not Disturb for urgent orders
+            if (notificationManager.getNotificationChannel(CHANNEL_ID) == null) {
+                AudioAttributes audioAttributes = new AudioAttributes.Builder()
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .setUsage(AudioAttributes.USAGE_ALARM)
+                        .build();
 
-            notificationManager.createNotificationChannel(channel);
+                NotificationChannel channel = new NotificationChannel(
+                        CHANNEL_ID,
+                        "SmartRun Order Alerts",
+                        NotificationManager.IMPORTANCE_HIGH
+                );
+                channel.setDescription("Loud ringing popup alerts for incoming warehouse orders");
+                channel.enableLights(true);
+                channel.enableVibration(true);
+                channel.setVibrationPattern(new long[]{0, 600, 250, 600, 250, 800});
+                channel.setSound(soundUri, audioAttributes);
+                channel.setShowBadge(true);
+                channel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+                channel.setBypassDnd(true);
+
+                notificationManager.createNotificationChannel(channel);
+            }
         }
 
-        // Intent to launch app directly when notification is clicked
         Intent intent = new Intent(this, MainActivity.class);
         intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        if (orderId != null) {
-            intent.putExtra("orderId", orderId);
+        if (orderId != null && !orderId.trim().isEmpty()) {
+            intent.putExtra("orderId", orderId.trim());
         }
 
-        PendingIntent pendingIntent = PendingIntent.getActivity(
-                this,
-                (int) System.currentTimeMillis(),
-                intent,
-                PendingIntent.FLAG_ONE_SHOT | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0)
-        );
+        int notificationId = (orderId != null && !orderId.trim().isEmpty())
+                ? Math.abs(orderId.trim().hashCode())
+                : (int) (System.currentTimeMillis() % 100000);
+
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT
+                | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0);
+        PendingIntent pendingIntent = PendingIntent.getActivity(this, notificationId, intent, flags);
 
         NotificationCompat.Builder notificationBuilder = new NotificationCompat.Builder(this, CHANNEL_ID)
                 .setSmallIcon(R.mipmap.ic_launcher)
@@ -118,10 +193,10 @@ public class SmartRunFirebaseMessagingService extends FirebaseMessagingService {
                 .setPriority(NotificationCompat.PRIORITY_MAX)
                 .setCategory(NotificationCompat.CATEGORY_ALARM)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setDefaults(NotificationCompat.DEFAULT_LIGHTS | NotificationCompat.DEFAULT_VIBRATE)
                 .setContentIntent(pendingIntent)
                 .setVibrate(new long[]{0, 600, 250, 600, 250, 800});
 
-        int notificationId = (int) (System.currentTimeMillis() % 100000);
         notificationManager.notify(notificationId, notificationBuilder.build());
     }
 }

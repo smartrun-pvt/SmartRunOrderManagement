@@ -31,3 +31,7 @@
 
 # Keep custom Notification/Push classes used dynamically by Capacitor plugins
 -keep class * extends com.getcapacitor.PluginResult { *; }
+-keepclassmembers class com.capacitorjs.plugins.pushnotifications.PushNotificationsPlugin {
+    public static void onNewToken(java.lang.String);
+    public static void sendRemoteMessage(com.google.firebase.messaging.RemoteMessage);
+}

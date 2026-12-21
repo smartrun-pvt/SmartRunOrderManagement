@@ -15,6 +15,9 @@ import { PushNotifications } from '@capacitor/push-notifications';
 import { useAuth } from './AuthContext';
 import { getRegisteredPushToken, setRegisteredPushToken } from '../utils/pushTokenStore';
 
+const LEGACY_ORDER_ALERT_CHANNEL_ID = 'smartrun_order_alerts';
+const ORDER_ALERT_CHANNEL_ID = 'smartrun_order_alerts_v2';
+
 const PENDING_STATUS_VARIANTS = [
   'pending',
   'confirmed',
@@ -117,6 +120,26 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
   const knownOrderIdsRef = useRef<Set<string>>(new Set());
   const isInitializedRef = useRef(false);
   const isPollingRef = useRef(false);
+  const triggerNewOrderAlertRef = useRef<((order: Order) => Promise<void>) | null>(null);
+  const nativeListenersAttachedRef = useRef(false);
+
+  // Sync device push token to Supabase once authenticated as admin
+  const syncPushToken = useCallback(async (rawToken: string) => {
+    const tokenValue = (rawToken || '').trim();
+    if (!tokenValue) return;
+    setRegisteredPushToken(tokenValue);
+    try {
+      const { error: regErr } = await supabase.rpc('register_push_token', {
+        p_token: tokenValue,
+        p_platform: 'android',
+      });
+      if (regErr) {
+        console.warn('[FCM] register_push_token error:', regErr.message);
+      }
+    } catch (err) {
+      console.warn('[FCM] register_push_token exception:', err);
+    }
+  }, []);
 
   // Setup Android high priority notification channel & request notification permission
   useEffect(() => {
@@ -132,7 +155,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       // 2. Android Capacitor Notification Channel & Permissions
       if (Capacitor.isNativePlatform()) {
         try {
-          // Check permissions
+          // Check local notification permissions
           const permStatus = await LocalNotifications.checkPermissions();
           if (permStatus.display !== 'granted') {
             const req = await LocalNotifications.requestPermissions();
@@ -143,16 +166,18 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
             setDesktopPermissionState('granted');
           }
 
-          // Delete old channel if exists to ensure new custom sound takes effect
+          // Remove legacy v1 channel once (never delete the active v2 channel on launch)
           try {
-            await LocalNotifications.deleteChannel({ id: 'smartrun_order_alerts' });
-          } catch (ignored) {}
+            await LocalNotifications.deleteChannel({ id: LEGACY_ORDER_ALERT_CHANNEL_ID });
+          } catch {
+            // Legacy channel may not exist
+          }
 
-          // Create high-priority sound channel for Android with custom sound
+          // Create high-priority alarm-style sound channel for Android with custom bell sound
           await LocalNotifications.createChannel({
-            id: 'smartrun_order_alerts',
+            id: ORDER_ALERT_CHANNEL_ID,
             name: 'SmartRun Order Alerts',
-            description: 'Instant popup notifications and audible ringing for incoming warehouse orders',
+            description: 'Loud ringing popup alerts for incoming warehouse orders',
             importance: 5, // High importance (heads-up popups on screen)
             visibility: 1, // Public on lockscreen
             sound: 'smartrun_order_alert.wav',
@@ -163,57 +188,62 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
 
           // Register for Background Remote Push Notifications (Firebase Cloud Messaging)
           try {
+            // CRITICAL: Attach ALL listeners BEFORE calling PushNotifications.register()
+            // so cached/immediate FCM tokens are never dropped.
+            if (!nativeListenersAttachedRef.current) {
+              nativeListenersAttachedRef.current = true;
+
+              await PushNotifications.addListener('registration', (token) => {
+                const tokenValue = (token?.value || '').trim();
+                if (!tokenValue) return;
+                void syncPushToken(tokenValue);
+              });
+
+              await PushNotifications.addListener('registrationError', (err) => {
+                console.warn('[FCM] Registration error:', err);
+              });
+
+              await PushNotifications.addListener('pushNotificationReceived', (notification) => {
+                const data = notification.data || {};
+                const orderId = String(data.orderId || data.order_id || '').trim();
+                if (!orderId) return;
+                // Deduplicate against Supabase Realtime / polling
+                if (knownOrderIdsRef.current.has(orderId)) return;
+                knownOrderIdsRef.current.add(orderId);
+                const handler = triggerNewOrderAlertRef.current;
+                if (handler) {
+                  void handler({
+                    id: orderId,
+                    status: 'pending',
+                    recipient_name: data.customer_name || notification.title || 'New Order',
+                    total_amount: data.amount ? parseFloat(data.amount) : 0,
+                    city: data.city || '',
+                    placed_at: new Date().toISOString(),
+                  } as Order);
+                }
+              });
+
+              await PushNotifications.addListener('pushNotificationActionPerformed', (notification) => {
+                const data = notification.notification.data || {};
+                const orderId = String(data.orderId || data.order_id || '').trim();
+                if (orderId && typeof window !== 'undefined') {
+                  window.location.assign(`/orders/${encodeURIComponent(orderId)}`);
+                }
+              });
+
+              await LocalNotifications.addListener('localNotificationActionPerformed', (action) => {
+                const orderId = String(action.notification.extra?.orderId || '').trim();
+                if (orderId && typeof window !== 'undefined') {
+                  window.location.assign(`/orders/${encodeURIComponent(orderId)}`);
+                }
+              });
+            }
+
             const pushPerm = await PushNotifications.checkPermissions();
             if (pushPerm.receive !== 'granted') {
               await PushNotifications.requestPermissions();
             }
             await PushNotifications.register();
-
-            PushNotifications.addListener('registration', async (token) => {
-              const tokenValue = (token?.value || '').trim();
-              if (!tokenValue) return;
-              setRegisteredPushToken(tokenValue);
-              try {
-                const { error: regErr } = await supabase.rpc('register_push_token', {
-                  p_token: tokenValue,
-                  p_platform: 'android',
-                });
-                if (regErr) {
-                  console.warn('[FCM] register_push_token error:', regErr.message);
-                }
-              } catch (err) {
-                console.warn('[FCM] register_push_token exception:', err);
-              }
-            });
-
-            PushNotifications.addListener('pushNotificationReceived', (notification) => {
-              const data = notification.data || {};
-              const orderId = data.orderId || data.order_id;
-              if (!orderId) return;
-              triggerNewOrderAlert({
-                id: String(orderId),
-                status: 'pending',
-                recipient_name: notification.title || 'New Order',
-                total_amount: data.amount ? parseFloat(data.amount) : 0,
-                city: data.city || '',
-                placed_at: new Date().toISOString(),
-              } as Order);
-            });
-
-            PushNotifications.addListener('pushNotificationActionPerformed', (notification) => {
-              const data = notification.notification.data || {};
-              const orderId = data.orderId || data.order_id;
-              if (orderId && typeof window !== 'undefined') {
-                window.location.assign(`/orders/${encodeURIComponent(String(orderId))}`);
-              }
-            });
-
-            LocalNotifications.addListener('localNotificationActionPerformed', (action) => {
-              const orderId = action.notification.extra?.orderId;
-              if (orderId && typeof window !== 'undefined') {
-                window.location.assign(`/orders/${encodeURIComponent(String(orderId))}`);
-              }
-            });
           } catch (pushErr) {
             console.warn('[FCM] Push notification initialization note:', pushErr);
           }
@@ -226,7 +256,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     };
 
     initNotifications();
-  }, []);
+  }, [syncPushToken]);
 
   const updateSettings = (newSettings: Partial<NotificationSettings>) => {
     setSettings((prev) => {
@@ -412,7 +442,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
                 id: numericId || Math.floor(Math.random() * 10000),
                 title: notifTitle,
                 body: notifBody,
-                channelId: 'smartrun_order_alerts',
+                channelId: ORDER_ALERT_CHANNEL_ID,
                 smallIcon: 'ic_launcher',
                 iconColor: '#F59E0B',
                 sound: 'smartrun_order_alert.wav',
@@ -435,19 +465,26 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     [settings, dispatchBrowserNotification]
   );
 
-  // Ensure push token registered before auth gets linked once user is authenticated
+  // Keep ref pointed at latest triggerNewOrderAlert for native push listeners
+  useEffect(() => {
+    triggerNewOrderAlertRef.current = triggerNewOrderAlert;
+  }, [triggerNewOrderAlert]);
+
+  // Ensure push token is always requested and registered once authenticated as admin
   useEffect(() => {
     if (!user || !isAdmin || !Capacitor.isNativePlatform()) return;
     const token = getRegisteredPushToken();
-    if (!token) return;
-    supabase
-      .rpc('register_push_token', { p_token: token, p_platform: 'android' })
-      .then(({ error }) => {
-        if (error) {
-          console.warn('[FCM] Post-auth register_push_token error:', error.message);
+    if (token) {
+      void syncPushToken(token);
+    }
+    PushNotifications.checkPermissions()
+      .then((perm) => {
+        if (perm.receive === 'granted') {
+          return PushNotifications.register();
         }
-      });
-  }, [user?.id, isAdmin]);
+      })
+      .catch(() => {});
+  }, [user?.id, isAdmin, syncPushToken]);
 
   // Sound / notification preview helper (does not touch the database)
   const testOrderNotification = () => {

@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate, useLocation, Link } from 'react-router-dom';
+import { Capacitor } from '@capacitor/core';
+import { Browser } from '@capacitor/browser';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabaseClient';
 import {
@@ -117,6 +119,34 @@ export const LoginPage: React.FC = () => {
     window.addEventListener('pageshow', handlePageShow);
     return () => {
       window.removeEventListener('pageshow', handlePageShow);
+    };
+  }, []);
+
+  // Reset Google loading spinner if user closes the Chrome Custom Tab without signing in
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+    let disposed = false;
+    let removeListener: (() => Promise<void>) | null = null;
+
+    Browser.addListener('browserFinished', () => {
+      if (!disposed) {
+        setGoogleLoading(false);
+      }
+    })
+      .then((handle) => {
+        if (disposed) {
+          void handle.remove();
+        } else {
+          removeListener = () => handle.remove();
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      disposed = true;
+      if (removeListener) {
+        void removeListener();
+      }
     };
   }, []);
 
