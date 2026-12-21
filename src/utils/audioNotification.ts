@@ -342,7 +342,3 @@ export function stopSoundLoop() {
     activeLoopTimeout = null;
   }
 }
-
-export function isAudioLooping(): boolean {
-  return isCurrentlyLooping;
-}

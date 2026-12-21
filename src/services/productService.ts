@@ -4,28 +4,8 @@ import { formatErrorMessage, sanitizeSearchTerm } from '../utils/orderHelpers';
 import { Product } from '../types';
 
 /**
- * Service for fetching inventory and low-stock products from `products` table.
+ * Service for fetching inventory from `products` table.
  */
-
-export async function fetchLowStockProducts(threshold = 20): Promise<Product[]> {
-  const { data, error } = await withSkewRetry(
-    () =>
-      supabase
-        .from('products')
-        .select('id, name, brand, category, subcategory, price, mrp, stock_quantity, in_stock, image_urls, unit')
-        .or(`stock_quantity.lte.${threshold},in_stock.eq.false`)
-        .order('stock_quantity', { ascending: true })
-        .limit(20),
-    3,
-    600
-  );
-
-  if (error) {
-    throw new Error(formatErrorMessage(error, 'Failed to load low-stock products'));
-  }
-
-  return (data || []) as Product[];
-}
 
 export async function fetchProductsList(
   search = '',

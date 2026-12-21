@@ -1,5 +1,4 @@
 import React, { useEffect } from 'react';
-import { SmartRunCartLogo } from './SmartRunCartLogo';
 
 interface AppSplashScreenProps {
   message?: string;
@@ -94,8 +93,13 @@ export const AppSplashScreen: React.FC<AppSplashScreenProps> = ({
             className="sr-speed-bar sr-speed-bar-delay absolute -left-5 top-12 h-2 w-7 rounded-full bg-[#E5E7EB]"
           />
 
-          <div className="sr-cart-glide w-24 h-24 sm:w-28 sm:h-28 rounded-[28px] bg-[#0B3423] border-[3px] border-[#D1D5DB] shadow-[0_18px_48px_rgba(0,0,0,0.38)] flex items-center justify-center">
-            <SmartRunCartLogo className="w-16 h-16 sm:w-[74px] sm:h-[74px]" />
+          <div className="sr-cart-glide w-24 h-24 sm:w-28 sm:h-28 rounded-[28px] bg-[#DCE6EB] border-[3px] border-[#D1D5DB] shadow-[0_18px_48px_rgba(0,0,0,0.38)] overflow-hidden flex items-center justify-center">
+            <img
+              src="/assets/aistudio/truck-logo_7ce24bc3.png"
+              alt="SmartRun logo"
+              referrerPolicy="no-referrer"
+              className="w-full h-full object-cover scale-[1.18]"
+            />
           </div>
         </div>
 

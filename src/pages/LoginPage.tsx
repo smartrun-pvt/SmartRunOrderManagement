@@ -13,7 +13,6 @@ import {
   Mail,
   RefreshCw,
 } from 'lucide-react';
-import { SmartRunCartLogo } from '../components/SmartRunCartLogo';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -329,12 +328,17 @@ export const LoginPage: React.FC = () => {
             shouldLiftSheet ? 'scale-[0.92] lg:scale-100' : 'scale-100'
           }`}
         >
-          {/* Dark Green Rounded Logo Badge with SmartRun Express Cart Logo */}
+          {/* Rounded Logo Badge with SmartRun Truck Logo */}
           <div
             id="brand-logo-badge"
-            className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-[#0B3423] border-[2.5px] border-[#E5E7EB] shadow-[0_8px_22px_rgba(11,52,35,0.28)] flex items-center justify-center shrink-0"
+            className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-[#DCE6EB] border-[2.5px] border-white shadow-[0_8px_22px_rgba(11,52,35,0.22)] overflow-hidden flex items-center justify-center shrink-0"
           >
-            <SmartRunCartLogo className="w-10 h-10 sm:w-11 sm:h-11" />
+            <img
+              src="/assets/aistudio/truck-logo_7ce24bc3.png"
+              alt="SmartRun logo"
+              referrerPolicy="no-referrer"
+              className="w-full h-full object-cover scale-[1.18]"
+            />
           </div>
 
           {/* Brand Heading with Baloo Font (no background glow) */}
@@ -557,7 +561,7 @@ export const LoginPage: React.FC = () => {
                 />
               </svg>
             )}
-            <span>{googleLoading ? 'Connecting to Google...' : 'Continue with Google'}</span>
+            <span>{googleLoading ? 'Connecting to Google...' : 'Google'}</span>
           </button>
 
           {/* Simple Agreement Line (No Checkboxes / No Box) */}
