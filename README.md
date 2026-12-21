@@ -184,7 +184,7 @@ git ls-files | grep -iE '\.env|google-services|firebase|key\.properties|\.jks|\.
 ### Android Configuration Highlights
 
 - **SDK Targets (`android/variables.gradle`):** `minSdkVersion = 24`, `compileSdkVersion = 36`, `targetSdkVersion = 36`, Java 21.
-- **Current Release (`android/app/build.gradle`):** `versionCode 4` / `versionName "1.3"`, R8 minification & resource shrinking enabled, `ndk.debugSymbolLevel 'SYMBOL_TABLE'` for Google Play native debug symbols.
+- **Current Release (`android/app/build.gradle`):** `versionCode 6` / `versionName "1.5"`, R8 minification & resource shrinking enabled, `ndk.debugSymbolLevel 'SYMBOL_TABLE'` for Google Play native debug symbols.
 - **Notification Channel:** `smartrun_order_alerts_v2` (`IMPORTANCE_HIGH`, `USAGE_ALARM`, custom sound `@raw/smartrun_order_alert`, DND bypass, vibration, lockscreen visibility). Duplicate Capacitor `MessagingService` is removed via `tools:node="remove"` so `SmartRunFirebaseMessagingService` reliably handles background wakes and forwards events.
 - **Native Google Sign-In Setup:**
   1. Add your debug, upload, and Google Play App Signing **SHA-1 fingerprints** in Firebase Console under `com.smartrun.hub`.
