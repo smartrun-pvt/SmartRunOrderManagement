@@ -98,45 +98,100 @@ body.is-android-app {
 
 /* SmartRun Splash Screen compositor-only animations */
 @media (prefers-reduced-motion: no-preference) {
-  .sr-cart-glide {
-    animation: srCartGlide 560ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  .sr-pulse-ring {
+    animation: srPulseRing 2000ms cubic-bezier(0.16, 1, 0.3, 1) infinite;
+  }
+  .sr-pulse-ring-delay {
+    animation-delay: 1000ms;
+  }
+  .sr-truck-enter {
+    animation:
+      srTruckArrive 580ms cubic-bezier(0.22, 1, 0.36, 1) both,
+      srTruckCruise 1400ms ease-in-out 580ms infinite;
+  }
+  .sr-road-lane {
+    animation: srRoadScroll 900ms linear infinite;
   }
   .sr-speed-bar {
-    animation: srSpeedDash 620ms cubic-bezier(0.16, 1, 0.3, 1) both;
+    animation: srSpeedDash 1100ms cubic-bezier(0.22, 1, 0.36, 1) infinite;
   }
   .sr-speed-bar-delay {
-    animation-delay: 90ms;
+    animation-delay: 280ms;
   }
   .sr-fade-up {
-    animation: srFadeUp 460ms cubic-bezier(0.16, 1, 0.3, 1) 120ms both;
+    animation: srFadeUp 440ms cubic-bezier(0.16, 1, 0.3, 1) 100ms both;
   }
   .sr-fade-up-delay {
-    animation-delay: 200ms;
+    animation-delay: 190ms;
   }
   .sr-progress-fill {
     animation: srProgressScale 1150ms cubic-bezier(0.22, 1, 0.36, 1) both;
   }
+  .sr-progress-shimmer {
+    animation: srShimmerSweep 1100ms ease-in-out infinite;
+  }
+  .sr-splash-exit {
+    transform: scale(1.04);
+  }
 }
 
-@keyframes srCartGlide {
-  from {
-    opacity: 0;
-    transform: translate3d(-28px, 6px, 0) scale(0.9);
+@keyframes srPulseRing {
+  0% {
+    opacity: 0.42;
+    transform: scale(0.84);
   }
-  to {
+  100% {
+    opacity: 0;
+    transform: scale(1.58);
+  }
+}
+
+@keyframes srTruckArrive {
+  0% {
+    opacity: 0;
+    transform: translate3d(-44px, 6px, 0) scale(0.88);
+  }
+  70% {
+    opacity: 1;
+    transform: translate3d(4px, -2px, 0) scale(1.02);
+  }
+  100% {
     opacity: 1;
     transform: translate3d(0, 0, 0) scale(1);
   }
 }
 
-@keyframes srSpeedDash {
+@keyframes srTruckCruise {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(0, -3px, 0);
+  }
+}
+
+@keyframes srRoadScroll {
   from {
-    opacity: 0;
-    transform: translate3d(-18px, 0, 0) scaleX(0.4);
+    transform: translate3d(0, 0, 0);
   }
   to {
-    opacity: 1;
-    transform: translate3d(0, 0, 0) scaleX(1);
+    transform: translate3d(-32px, 0, 0);
+  }
+}
+
+@keyframes srSpeedDash {
+  0% {
+    opacity: 0;
+    transform: translate3d(8px, 0, 0) scaleX(0.35);
+  }
+  35% {
+    opacity: 0.9;
+    transform: translate3d(-4px, 0, 0) scaleX(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-22px, 0, 0) scaleX(0.45);
   }
 }
 
@@ -156,7 +211,16 @@ body.is-android-app {
     transform: scaleX(0.08);
   }
   to {
-    transform: scaleX(1);
+    transform: scaleX(0.96);
+  }
+}
+
+@keyframes srShimmerSweep {
+  from {
+    transform: translate3d(-120%, 0, 0);
+  }
+  to {
+    transform: translate3d(260%, 0, 0);
   }
 }
 

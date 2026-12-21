@@ -14,6 +14,7 @@ import android.webkit.WebView;
 import androidx.activity.EdgeToEdge;
 import androidx.activity.SystemBarStyle;
 import androidx.core.graphics.Insets;
+import androidx.core.splashscreen.SplashScreen;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
 import com.getcapacitor.BridgeActivity;
@@ -26,6 +27,10 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        // Install AndroidX SplashScreen for an instant, seamless handoff to the
+        // single animated loading-bar splash screen inside the WebView.
+        SplashScreen.installSplashScreen(this);
+
         // Enable backward-compatible edge-to-edge display (API 24 through Android 15/16+)
         // with light system bar styling (dark icons on light app surfaces)
         EdgeToEdge.enable(
@@ -37,9 +42,11 @@ public class MainActivity extends BridgeActivity {
         super.onCreate(savedInstanceState);
 
         // 1. Configure WebView to allow immediate audio playback without requiring gesture
+        //    and match initial dark green canvas so there is no white flash on cold start.
         try {
             if (this.bridge != null && this.bridge.getWebView() != null) {
                 WebView webView = this.bridge.getWebView();
+                webView.setBackgroundColor(Color.parseColor("#0B3423"));
                 WebSettings settings = webView.getSettings();
                 settings.setMediaPlaybackRequiresUserGesture(false);
             }

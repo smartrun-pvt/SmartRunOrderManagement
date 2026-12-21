@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
-import { AuthProvider } from './context/AuthContext';
+import { AuthProvider, useAuth } from './context/AuthContext';
 import { NotificationProvider } from './context/NotificationContext';
 import { ToastProvider } from './context/ToastContext';
 import { ProtectedRoute } from './components/ProtectedRoute';
@@ -30,8 +30,11 @@ const AndroidBackManager: React.FC = () => {
 };
 
 const SPLASH_SESSION_KEY = 'smartrun_splash_shown';
+const SPLASH_MIN_MS = 1050;
+const SPLASH_FADE_MS = 300;
 
-export default function App() {
+const SplashGate: React.FC = () => {
+  const { loading } = useAuth();
   const [showSplash, setShowSplash] = useState<boolean>(() => {
     try {
       return typeof window !== 'undefined' && window.sessionStorage.getItem(SPLASH_SESSION_KEY) !== '1';
@@ -39,6 +42,7 @@ export default function App() {
       return false;
     }
   });
+  const [minElapsed, setMinElapsed] = useState(false);
   const [splashFading, setSplashFading] = useState(false);
 
   const dismissSplash = useCallback(() => {
@@ -52,16 +56,37 @@ export default function App() {
 
   useEffect(() => {
     if (!showSplash) return;
-    const fadeTimer = window.setTimeout(dismissSplash, 1150);
-    return () => window.clearTimeout(fadeTimer);
-  }, [showSplash, dismissSplash]);
+    const minTimer = window.setTimeout(() => setMinElapsed(true), SPLASH_MIN_MS);
+    return () => window.clearTimeout(minTimer);
+  }, [showSplash]);
+
+  // Dismiss only once BOTH the brief entrance animation and auth check are done,
+  // so users go straight from this single loading-bar screen into Sign In or Home.
+  useEffect(() => {
+    if (!showSplash || splashFading) return;
+    if (minElapsed && !loading) {
+      dismissSplash();
+    }
+  }, [showSplash, splashFading, minElapsed, loading, dismissSplash]);
 
   useEffect(() => {
     if (!splashFading) return;
-    const unmountTimer = window.setTimeout(() => setShowSplash(false), 320);
+    const unmountTimer = window.setTimeout(() => setShowSplash(false), SPLASH_FADE_MS);
     return () => window.clearTimeout(unmountTimer);
   }, [splashFading]);
 
+  if (!showSplash) return null;
+
+  return (
+    <AppSplashScreen
+      message={minElapsed && loading ? 'Checking warehouse access...' : 'Orders & Dispatch Hub'}
+      fadingOut={splashFading}
+      onSkip={!loading ? dismissSplash : undefined}
+    />
+  );
+};
+
+export default function App() {
   return (
     <BrowserRouter>
       <AndroidBackManager />
@@ -317,8 +342,8 @@ export default function App() {
           </Routes>
           </NotificationProvider>
         </ToastProvider>
+        <SplashGate />
       </AuthProvider>
-      {showSplash && <AppSplashScreen fadingOut={splashFading} onSkip={dismissSplash} />}
     </BrowserRouter>
   );
 }
