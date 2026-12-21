@@ -7,6 +7,7 @@ import { ProtectedRoute } from './components/ProtectedRoute';
 import { AdminLayout } from './components/AdminLayout';
 import { NewOrderAlertBanner } from './components/NewOrderAlertBanner';
 import { AppSplashScreen } from './components/AppSplashScreen';
+import { PlayUpdatePrompt } from './components/PlayUpdatePrompt';
 
 // Core Application Pages
 import { LoginPage } from './pages/LoginPage';
@@ -343,6 +344,7 @@ export default function App() {
           </NotificationProvider>
         </ToastProvider>
         <SplashGate />
+        <PlayUpdatePrompt />
       </AuthProvider>
     </BrowserRouter>
   );

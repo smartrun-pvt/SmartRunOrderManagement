@@ -1,7 +1,7 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
-    <string name="app_name">SmartRun HUB</string>
-    <string name="title_activity_main">SmartRun HUB</string>
+    <string name="app_name">SmartRun: Order Management</string>
+    <string name="title_activity_main">SmartRun: Order Management</string>
     <string name="package_name">com.smartrun.hub</string>
     <string name="custom_url_scheme">com.smartrun.hub</string>
 </resources>

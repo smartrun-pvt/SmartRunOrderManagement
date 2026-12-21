@@ -18,7 +18,7 @@ export const ConfigErrorScreen: React.FC<ConfigErrorScreenProps> = ({ missingVar
             Configuration Required
           </h1>
           <p className="text-sm text-slate-600 leading-relaxed">
-            Smartrun could not connect to the backend because required environment variables are missing.
+            SmartRun: Order Management could not connect to the backend because required environment variables are missing.
           </p>
         </div>
 

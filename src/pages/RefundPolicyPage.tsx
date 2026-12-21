@@ -63,7 +63,11 @@ export const RefundPolicyPage: React.FC = () => {
             <p className="text-slate-600">
               This policy outlines the conditions, procedures, and timelines governing order
               cancellations, product returns, inventory restocking, and payment refunds managed
-              through Smartrun fulfillment operations.
+              through SmartRun: Order Management, operated by{' '}
+              <strong className="font-semibold text-[#111111]">
+                SmartRun Material Pvt. Ltd.
+              </strong>
+              .
             </p>
           </header>
 
@@ -149,8 +153,25 @@ export const RefundPolicyPage: React.FC = () => {
             </h3>
             <p className="text-slate-600">
               For refund status inquiries, reconciliation discrepancies, or escalation of a
-              rejected return, please contact Smartrun operations support with your order ID so
-              our team can review the audit trail and assist promptly.
+              rejected return, please contact{' '}
+              <strong className="font-semibold text-[#111111]">
+                SmartRun Material Pvt. Ltd.
+              </strong>{' '}
+              support with your order ID at{' '}
+              <a
+                href="mailto:support@smartrun.in"
+                className="font-medium text-[#111111] underline underline-offset-2 hover:opacity-75 transition"
+              >
+                support@smartrun.in
+              </a>{' '}
+              or call{' '}
+              <a
+                href="tel:+918777400280"
+                className="font-medium text-[#111111] underline underline-offset-2 hover:opacity-75 transition"
+              >
+                +91 87774 00280
+              </a>{' '}
+              so our team can review the audit trail and assist promptly.
             </p>
           </section>
         </article>

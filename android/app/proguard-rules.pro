@@ -1,4 +1,4 @@
-# R8 / ProGuard rules for SmartRun HUB (Capacitor 8 + Firebase Messaging)
+# R8 / ProGuard rules for SmartRun: Order Management (Capacitor 8 + Firebase Messaging)
 # Keeps only reflection/bridge entrypoints so R8 can aggressively optimize and obfuscate DEX code.
 
 # Preserve stack trace line numbers while hiding local source filenames
@@ -35,3 +35,14 @@
     public static void onNewToken(java.lang.String);
     public static void sendRemoteMessage(com.google.firebase.messaging.RemoteMessage);
 }
+
+# Keep Google Play In-App Updates API classes
+-keep class com.google.android.play.core.appupdate.** { *; }
+-keep class com.google.android.play.core.install.** { *; }
+
+# Keep Android Credential Manager and Google ID Sign-In classes
+-keep class androidx.credentials.** { *; }
+-keep class com.google.android.libraries.identity.googleid.** { *; }
+-if class androidx.credentials.CredentialManager
+-keep class androidx.credentials.playservices.** { *; }
+

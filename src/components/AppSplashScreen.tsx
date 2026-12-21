@@ -45,7 +45,7 @@ export const AppSplashScreen: React.FC<AppSplashScreenProps> = ({
     <div
       role="status"
       aria-live="polite"
-      aria-label="SmartRun is loading"
+      aria-label="SmartRun: Order Management is loading"
       onClick={onSkip}
       className={`fixed inset-0 z-[100] h-[100dvh] w-full overflow-hidden bg-[#0B3423] select-none flex flex-col items-center justify-center px-6 pt-safe pb-safe transition-[opacity,transform] duration-300 ease-out ${
         fadingOut ? 'opacity-0 sr-splash-exit pointer-events-none' : 'opacity-100'
@@ -106,7 +106,7 @@ export const AppSplashScreen: React.FC<AppSplashScreenProps> = ({
             <div className="sr-truck-enter relative w-24 h-24 sm:w-28 sm:h-28 rounded-[28px] bg-[#DCE6EB] border-[3px] border-[#D1D5DB] shadow-[0_18px_48px_rgba(0,0,0,0.42)] overflow-hidden flex items-center justify-center">
               <img
                 src="/assets/aistudio/truck-logo_7ce24bc3.png"
-                alt="SmartRun logo"
+                alt="SmartRun: Order Management logo"
                 referrerPolicy="no-referrer"
                 className="w-full h-full object-cover scale-[1.18]"
               />

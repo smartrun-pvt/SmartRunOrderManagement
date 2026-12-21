@@ -176,7 +176,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
           // Create high-priority alarm-style sound channel for Android with custom bell sound
           await LocalNotifications.createChannel({
             id: ORDER_ALERT_CHANNEL_ID,
-            name: 'SmartRun Order Alerts',
+            name: 'SmartRun: Order Management Alerts',
             description: 'Loud ringing popup alerts for incoming warehouse orders',
             importance: 5, // High importance (heads-up popups on screen)
             visibility: 1, // Public on lockscreen
@@ -372,7 +372,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
             {
               id: 'active-' + Date.now().toString(36).slice(-4),
               status: 'pending',
-              recipient_name: 'SmartRun Operations',
+              recipient_name: 'SmartRun: Order Management',
               total_amount: 1250,
               city: 'Warehouse Hub',
             } as Order,

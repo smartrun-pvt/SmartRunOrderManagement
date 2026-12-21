@@ -11,6 +11,14 @@ body.is-android-app {
   --android-status-bar-gap: 32px;
 }
 
+html.is-android-app .pb-safe-nav {
+  padding-bottom: 0px;
+}
+
+html.is-android-app .pb-safe {
+  padding-bottom: 0.5rem;
+}
+
 @layer utilities {
   .font-baloo {
     font-family: 'Baloo 2', ui-rounded, 'Hiragino Maru Gothic ProN', system-ui, sans-serif;
@@ -23,6 +31,9 @@ body.is-android-app {
   }
   .pb-safe {
     padding-bottom: max(env(safe-area-inset-bottom, 0px), 0.75rem);
+  }
+  .pb-safe-nav {
+    padding-bottom: max(env(safe-area-inset-bottom, 0px), 0.25rem);
   }
   .pt-safe {
     padding-top: max(env(safe-area-inset-top, 0px), var(--android-status-bar-gap, 0px));

@@ -10,6 +10,80 @@ import { getRegisteredPushToken, setRegisteredPushToken } from '../utils/pushTok
 
 const ALLOWED_GOOGLE_AUTH_ORIGIN = 'https://order.smartrun.in';
 const NATIVE_OAUTH_REDIRECT_URL = 'com.smartrun.hub://login-callback';
+const NATIVE_GOOGLE_AUTH_TIMEOUT_MS = 90_000;
+
+interface NativeGoogleAuthBridge {
+  isAvailable: () => boolean;
+  signIn: (hashedNonce: string) => void;
+  signOut: () => void;
+}
+
+interface NativeGoogleAuthEventDetail {
+  status?: 'success' | 'cancelled' | 'fallback' | 'error';
+  idToken?: string;
+  error?: string;
+}
+
+function getNativeGoogleAuthBridge(): NativeGoogleAuthBridge | null {
+  if (typeof window === 'undefined' || !Capacitor.isNativePlatform()) {
+    return null;
+  }
+  const bridge = (window as unknown as { SmartRunGoogleAuth?: NativeGoogleAuthBridge })
+    .SmartRunGoogleAuth;
+  if (
+    bridge &&
+    typeof bridge.isAvailable === 'function' &&
+    typeof bridge.signIn === 'function' &&
+    typeof bridge.signOut === 'function'
+  ) {
+    return bridge;
+  }
+  return null;
+}
+
+async function generateNoncePair(): Promise<{ rawNonce: string; hashedNonce: string }> {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  const rawNonce = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  const encoded = new TextEncoder().encode(rawNonce);
+  const digest = await crypto.subtle.digest('SHA-256', encoded);
+  const hashedNonce = Array.from(new Uint8Array(digest), (b) =>
+    b.toString(16).padStart(2, '0')
+  ).join('');
+  return { rawNonce, hashedNonce };
+}
+
+function requestNativeGoogleIdToken(
+  bridge: NativeGoogleAuthBridge,
+  hashedNonce: string
+): Promise<NativeGoogleAuthEventDetail> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (detail: NativeGoogleAuthEventDetail) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      window.removeEventListener('smartrun-google-auth-result', handleEvent);
+      resolve(detail);
+    };
+
+    const handleEvent = (event: Event) => {
+      const detail = (event as CustomEvent<NativeGoogleAuthEventDetail>).detail || {};
+      finish(detail);
+    };
+
+    const timer = window.setTimeout(() => {
+      finish({ status: 'error', error: 'Google sign-in timed out. Please try again.' });
+    }, NATIVE_GOOGLE_AUTH_TIMEOUT_MS);
+
+    window.addEventListener('smartrun-google-auth-result', handleEvent);
+    try {
+      bridge.signIn(hashedNonce);
+    } catch {
+      finish({ status: 'fallback', error: 'Native Google Sign-In unavailable.' });
+    }
+  });
+}
 
 interface AuthContextType {
   user: any | null;
@@ -21,7 +95,7 @@ interface AuthContextType {
   verificationError: string | null;
   loading: boolean;
   login: (email: string, password: string) => Promise<{ success: boolean; error?: string }>;
-  loginWithGoogle: () => Promise<{ success: boolean; error?: string }>;
+  loginWithGoogle: () => Promise<{ success: boolean; error?: string; cancelled?: boolean }>;
   sendMagicLink: (email: string) => Promise<{ success: boolean; error?: string }>;
   logout: () => Promise<void>;
   retryAdminCheck: () => Promise<AdminCheck>;
@@ -333,9 +407,66 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       setVerificationError(null);
 
-      // Native Android APK: open Google OAuth in Chrome Custom Tab (required by Google
-      // because embedded WebViews block OAuth) and return via deep link.
+      // Native Android APK: prefer Google's native Credential Manager bottom sheet,
+      // and fall back automatically to Chrome Custom Tab OAuth if unavailable.
       if (Capacitor.isNativePlatform()) {
+        const nativeBridge = getNativeGoogleAuthBridge();
+        if (nativeBridge && nativeBridge.isAvailable() && typeof crypto?.subtle?.digest === 'function') {
+          try {
+            const { rawNonce, hashedNonce } = await generateNoncePair();
+            const nativeResult = await requestNativeGoogleIdToken(nativeBridge, hashedNonce);
+
+            if (nativeResult.status === 'cancelled') {
+              return { success: false, cancelled: true };
+            }
+
+            if (nativeResult.status === 'success' && nativeResult.idToken) {
+              setLoading(true);
+              const { data: idData, error: idError } = await supabase.auth.signInWithIdToken({
+                provider: 'google',
+                token: nativeResult.idToken,
+                nonce: rawNonce,
+              });
+
+              if (idError || !idData?.user) {
+                setLoading(false);
+                return {
+                  success: false,
+                  error: idError?.message || 'Could not complete Google sign-in.',
+                };
+              }
+
+              setUser(idData.user);
+              setEmail(idData.user.email ?? null);
+              const checkResult = await performAdminCheck(idData.user.id);
+
+              if (checkResult.kind === 'admin') {
+                return { success: true };
+              }
+              if (checkResult.kind === 'not_admin') {
+                return {
+                  success: false,
+                  error: 'This account does not have admin access.',
+                };
+              }
+              return {
+                success: false,
+                error: `Verification error: ${checkResult.message}. Please retry.`,
+              };
+            }
+
+            if (nativeResult.status === 'error') {
+              return {
+                success: false,
+                error: nativeResult.error || 'Failed to sign in with Google.',
+              };
+            }
+            // status === 'fallback' falls through to Chrome Custom Tab OAuth below
+          } catch {
+            // Fall through smoothly to Chrome Custom Tab OAuth
+          }
+        }
+
         const { data, error } = await supabase.auth.signInWithOAuth({
           provider: 'google',
           options: {
@@ -430,6 +561,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           console.warn('[AuthContext] unregister_push_token error:', unregisterErr.message);
         }
         setRegisteredPushToken(null);
+      }
+      const nativeBridge = getNativeGoogleAuthBridge();
+      if (nativeBridge) {
+        try {
+          nativeBridge.signOut();
+        } catch {
+          // Non-fatal: continue clearing Supabase session
+        }
       }
       await supabase.auth.signOut();
     } catch (err) {

@@ -10,16 +10,50 @@ import android.media.AudioAttributes;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.CancellationSignal;
 import android.view.View;
+import android.webkit.JavascriptInterface;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import androidx.activity.EdgeToEdge;
 import androidx.activity.SystemBarStyle;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.IntentSenderRequest;
+import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.annotation.NonNull;
+import androidx.core.content.ContextCompat;
 import androidx.core.graphics.Insets;
 import androidx.core.splashscreen.SplashScreen;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
+import androidx.credentials.ClearCredentialStateRequest;
+import androidx.credentials.Credential;
+import androidx.credentials.CredentialManager;
+import androidx.credentials.CredentialManagerCallback;
+import androidx.credentials.CustomCredential;
+import androidx.credentials.GetCredentialRequest;
+import androidx.credentials.GetCredentialResponse;
+import androidx.credentials.exceptions.ClearCredentialException;
+import androidx.credentials.exceptions.GetCredentialCancellationException;
+import androidx.credentials.exceptions.GetCredentialException;
+import androidx.credentials.exceptions.GetCredentialProviderConfigurationException;
+import androidx.credentials.exceptions.GetCredentialUnsupportedException;
+import androidx.credentials.exceptions.NoCredentialException;
 import com.getcapacitor.BridgeActivity;
+import com.google.android.libraries.identity.googleid.GetGoogleIdOption;
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential;
+import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException;
+import com.google.android.play.core.appupdate.AppUpdateInfo;
+import com.google.android.play.core.appupdate.AppUpdateManager;
+import com.google.android.play.core.appupdate.AppUpdateManagerFactory;
+import com.google.android.play.core.appupdate.AppUpdateOptions;
+import com.google.android.play.core.install.InstallState;
+import com.google.android.play.core.install.InstallStateUpdatedListener;
+import com.google.android.play.core.install.model.AppUpdateType;
+import com.google.android.play.core.install.model.InstallStatus;
+import com.google.android.play.core.install.model.UpdateAvailability;
+import org.json.JSONException;
+import org.json.JSONObject;
 
 public class MainActivity extends BridgeActivity {
 
@@ -27,6 +61,248 @@ public class MainActivity extends BridgeActivity {
     public static final String HIGH_PRIORITY_CHANNEL_ID = "smartrun_order_alerts_v2";
 
     private volatile int lastTopInsetDp = 0;
+
+    // Google Play In-App Updates (Flexible flow)
+    private AppUpdateManager appUpdateManager;
+    private AppUpdateInfo pendingUpdateInfo;
+    private boolean updatePromptShownThisSession = false;
+
+    // Native Google Sign-In (Android Credential Manager)
+    private CredentialManager credentialManager;
+    private CancellationSignal googleAuthCancelSignal;
+
+    private final ActivityResultLauncher<IntentSenderRequest> appUpdateLauncher =
+        registerForActivityResult(new ActivityResultContracts.StartIntentSenderForResult(), result -> {
+            if (result.getResultCode() != RESULT_OK) {
+                dispatchUpdateEvent("smartrun-play-update-dismiss", "{}");
+            }
+        });
+
+    private final InstallStateUpdatedListener installStateUpdatedListener = (InstallState state) -> {
+        int status = state.installStatus();
+        if (status == InstallStatus.DOWNLOADING) {
+            long downloaded = state.bytesDownloaded();
+            long total = state.totalBytesToDownload();
+            int pct = (total > 0) ? (int) Math.min(100, Math.round((downloaded * 100.0) / total)) : 0;
+            dispatchUpdateEvent("smartrun-play-update-downloading", "{\"progress\":" + pct + "}");
+        } else if (status == InstallStatus.DOWNLOADED) {
+            dispatchUpdateEvent("smartrun-play-update-downloaded", "{}");
+        } else if (status == InstallStatus.INSTALLING) {
+            dispatchUpdateEvent("smartrun-play-update-installing", "{}");
+        } else if (status == InstallStatus.FAILED || status == InstallStatus.CANCELED) {
+            dispatchUpdateEvent("smartrun-play-update-dismiss", "{}");
+        }
+    };
+
+    private final class AppUpdateJsBridge {
+        @JavascriptInterface
+        public void startUpdate() {
+            runOnUiThread(() -> startFlexibleUpdate());
+        }
+
+        @JavascriptInterface
+        public void completeUpdate() {
+            runOnUiThread(() -> {
+                try {
+                    if (appUpdateManager != null) {
+                        dispatchUpdateEvent("smartrun-play-update-installing", "{}");
+                        appUpdateManager.completeUpdate();
+                    }
+                } catch (Exception ignored) {
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void openPlayStore() {
+            runOnUiThread(() -> {
+                try {
+                    Intent marketIntent = new Intent(
+                        Intent.ACTION_VIEW,
+                        Uri.parse("market://details?id=" + getPackageName())
+                    );
+                    marketIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(marketIntent);
+                } catch (Exception e) {
+                    try {
+                        Intent webIntent = new Intent(
+                            Intent.ACTION_VIEW,
+                            Uri.parse("https://play.google.com/store/apps/details?id=" + getPackageName())
+                        );
+                        startActivity(webIntent);
+                    } catch (Exception ignored) {
+                    }
+                }
+            });
+        }
+    }
+
+    private final class GoogleAuthJsBridge {
+        @JavascriptInterface
+        public boolean isAvailable() {
+            return resolveDefaultWebClientId() != null;
+        }
+
+        @JavascriptInterface
+        public void signIn(final String hashedNonce) {
+            runOnUiThread(() -> startNativeGoogleSignIn(hashedNonce));
+        }
+
+        @JavascriptInterface
+        public void signOut() {
+            runOnUiThread(() -> clearNativeGoogleCredentialState());
+        }
+    }
+
+    private String resolveDefaultWebClientId() {
+        try {
+            int resId = getResources().getIdentifier("default_web_client_id", "string", getPackageName());
+            if (resId == 0) return null;
+            String value = getString(resId);
+            if (value == null || value.trim().isEmpty()) return null;
+            return value.trim();
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private void startNativeGoogleSignIn(final String hashedNonce) {
+        final String serverClientId = resolveDefaultWebClientId();
+        if (serverClientId == null) {
+            dispatchGoogleAuthEvent("fallback", null, "Native Google Sign-In is not configured.");
+            return;
+        }
+
+        if (hashedNonce == null || !hashedNonce.matches("[0-9a-f]{64}")) {
+            dispatchGoogleAuthEvent("error", null, "Invalid sign-in nonce. Please try again.");
+            return;
+        }
+
+        try {
+            if (credentialManager == null) {
+                credentialManager = CredentialManager.create(this);
+            }
+
+            // Cancel any previous in-flight credential request
+            if (googleAuthCancelSignal != null && !googleAuthCancelSignal.isCanceled()) {
+                googleAuthCancelSignal.cancel();
+            }
+            googleAuthCancelSignal = new CancellationSignal();
+
+            GetGoogleIdOption googleIdOption = new GetGoogleIdOption.Builder()
+                .setServerClientId(serverClientId)
+                .setFilterByAuthorizedAccounts(false)
+                .setAutoSelectEnabled(false)
+                .setNonce(hashedNonce)
+                .build();
+
+            GetCredentialRequest request = new GetCredentialRequest.Builder()
+                .addCredentialOption(googleIdOption)
+                .build();
+
+            credentialManager.getCredentialAsync(
+                this,
+                request,
+                googleAuthCancelSignal,
+                ContextCompat.getMainExecutor(this),
+                new CredentialManagerCallback<GetCredentialResponse, GetCredentialException>() {
+                    @Override
+                    public void onResult(@NonNull GetCredentialResponse response) {
+                        googleAuthCancelSignal = null;
+                        handleNativeGoogleCredential(response);
+                    }
+
+                    @Override
+                    public void onError(@NonNull GetCredentialException e) {
+                        googleAuthCancelSignal = null;
+                        if (e instanceof GetCredentialCancellationException) {
+                            dispatchGoogleAuthEvent("cancelled", null, null);
+                            return;
+                        }
+                        if (
+                            e instanceof NoCredentialException
+                            || e instanceof GetCredentialUnsupportedException
+                            || e instanceof GetCredentialProviderConfigurationException
+                        ) {
+                            dispatchGoogleAuthEvent("fallback", null, e.getMessage());
+                            return;
+                        }
+                        String msg = e.getMessage() != null ? e.getMessage() : "Google sign-in failed.";
+                        // Play Services SHA-1 / developer errors: fall back smoothly to Chrome Custom Tab
+                        if (msg.contains("10:") || msg.contains("DEVELOPER_ERROR") || msg.contains("No credentials")) {
+                            dispatchGoogleAuthEvent("fallback", null, msg);
+                            return;
+                        }
+                        dispatchGoogleAuthEvent("error", null, msg);
+                    }
+                }
+            );
+        } catch (Throwable t) {
+            googleAuthCancelSignal = null;
+            dispatchGoogleAuthEvent("fallback", null, t.getMessage());
+        }
+    }
+
+    private void handleNativeGoogleCredential(@NonNull GetCredentialResponse response) {
+        try {
+            Credential credential = response.getCredential();
+            if (credential instanceof CustomCredential) {
+                CustomCredential customCredential = (CustomCredential) credential;
+                if (GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL.equals(customCredential.getType())) {
+                    GoogleIdTokenCredential googleCredential =
+                        GoogleIdTokenCredential.createFrom(customCredential.getData());
+                    String idToken = googleCredential.getIdToken();
+                    if (idToken != null && !idToken.trim().isEmpty()) {
+                        dispatchGoogleAuthEvent("success", idToken, null);
+                        return;
+                    }
+                }
+            }
+            dispatchGoogleAuthEvent("error", null, "Unable to read Google account token.");
+        } catch (GoogleIdTokenParsingException e) {
+            dispatchGoogleAuthEvent("error", null, "Failed to parse Google sign-in token.");
+        } catch (Throwable t) {
+            dispatchGoogleAuthEvent("error", null, t.getMessage() != null ? t.getMessage() : "Google sign-in failed.");
+        }
+    }
+
+    private void clearNativeGoogleCredentialState() {
+        try {
+            if (credentialManager == null) {
+                credentialManager = CredentialManager.create(this);
+            }
+            credentialManager.clearCredentialStateAsync(
+                new ClearCredentialStateRequest(),
+                null,
+                ContextCompat.getMainExecutor(this),
+                new CredentialManagerCallback<Void, ClearCredentialException>() {
+                    @Override
+                    public void onResult(Void unused) {
+                    }
+
+                    @Override
+                    public void onError(@NonNull ClearCredentialException e) {
+                    }
+                }
+            );
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void dispatchGoogleAuthEvent(final String status, final String idToken, final String error) {
+        try {
+            JSONObject payload = new JSONObject();
+            payload.put("status", status != null ? status : "error");
+            if (idToken != null) {
+                payload.put("idToken", idToken);
+            }
+            if (error != null) {
+                payload.put("error", error);
+            }
+            dispatchUpdateEvent("smartrun-google-auth-result", payload.toString());
+        } catch (JSONException ignored) {
+        }
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -44,14 +320,16 @@ public class MainActivity extends BridgeActivity {
 
         super.onCreate(savedInstanceState);
 
-        // 1. Configure WebView to allow immediate audio playback without requiring gesture
-        //    and match initial dark green canvas so there is no white flash on cold start.
+        // 1. Configure WebView to allow immediate audio playback, avoid cold-start white flash,
+        //    and expose the Play In-App Update bridge.
         try {
             if (this.bridge != null && this.bridge.getWebView() != null) {
                 WebView webView = this.bridge.getWebView();
                 webView.setBackgroundColor(Color.parseColor("#0B3423"));
                 WebSettings settings = webView.getSettings();
                 settings.setMediaPlaybackRequiresUserGesture(false);
+                webView.addJavascriptInterface(new AppUpdateJsBridge(), "SmartRunAppUpdate");
+                webView.addJavascriptInterface(new GoogleAuthJsBridge(), "SmartRunGoogleAuth");
             }
         } catch (Exception e) {
             e.printStackTrace();
@@ -65,6 +343,72 @@ public class MainActivity extends BridgeActivity {
 
         // 4. Route cold-start notification tap directly to the order detail page
         handleOrderNotificationIntent(getIntent());
+
+        // 5. Check Google Play for app updates (Flexible in-app update flow)
+        initPlayInAppUpdates();
+    }
+
+    private void initPlayInAppUpdates() {
+        try {
+            appUpdateManager = AppUpdateManagerFactory.create(this);
+            appUpdateManager.registerListener(installStateUpdatedListener);
+            checkForPlayUpdate();
+        } catch (Throwable ignored) {
+            // Silently skip on devices without Google Play Store
+        }
+    }
+
+    private void checkForPlayUpdate() {
+        if (appUpdateManager == null) return;
+        try {
+            appUpdateManager.getAppUpdateInfo().addOnSuccessListener(appUpdateInfo -> {
+                if (appUpdateInfo.installStatus() == InstallStatus.DOWNLOADED) {
+                    dispatchUpdateEvent("smartrun-play-update-downloaded", "{}");
+                    return;
+                }
+
+                boolean isUpdateAvailable =
+                    appUpdateInfo.updateAvailability() == UpdateAvailability.UPDATE_AVAILABLE
+                    && appUpdateInfo.isUpdateTypeAllowed(AppUpdateType.FLEXIBLE);
+
+                if (isUpdateAvailable && !updatePromptShownThisSession) {
+                    updatePromptShownThisSession = true;
+                    pendingUpdateInfo = appUpdateInfo;
+                    startFlexibleUpdate();
+                }
+            }).addOnFailureListener(e -> {
+                // Non-Play-Store or offline installs fail quietly
+            });
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void startFlexibleUpdate() {
+        if (appUpdateManager == null || pendingUpdateInfo == null) return;
+        try {
+            appUpdateManager.startUpdateFlowForResult(
+                pendingUpdateInfo,
+                appUpdateLauncher,
+                AppUpdateOptions.newBuilder(AppUpdateType.FLEXIBLE).build()
+            );
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void dispatchUpdateEvent(final String eventName, final String jsonDetail) {
+        try {
+            if (this.bridge != null && this.bridge.getWebView() != null) {
+                this.bridge.getWebView().post(() -> {
+                    try {
+                        String js =
+                            "window.dispatchEvent(new CustomEvent('" + eventName + "', { detail: " + jsonDetail + " }));";
+                        bridge.getWebView().evaluateJavascript(js, null);
+                    } catch (Exception ignored) {
+                    }
+                });
+            }
+        } catch (Exception ignored) {
+        }
     }
 
     @Override
@@ -105,6 +449,32 @@ public class MainActivity extends BridgeActivity {
         if (lastTopInsetDp > 0) {
             pushStatusBarInsetToWebView(lastTopInsetDp);
         }
+        // Re-check if a flexible update finished downloading while app was in background
+        try {
+            if (appUpdateManager != null) {
+                appUpdateManager.getAppUpdateInfo().addOnSuccessListener(appUpdateInfo -> {
+                    if (appUpdateInfo.installStatus() == InstallStatus.DOWNLOADED) {
+                        dispatchUpdateEvent("smartrun-play-update-downloaded", "{}");
+                    }
+                });
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @Override
+    public void onDestroy() {
+        try {
+            if (googleAuthCancelSignal != null && !googleAuthCancelSignal.isCanceled()) {
+                googleAuthCancelSignal.cancel();
+                googleAuthCancelSignal = null;
+            }
+            if (appUpdateManager != null) {
+                appUpdateManager.unregisterListener(installStateUpdatedListener);
+            }
+        } catch (Throwable ignored) {
+        }
+        super.onDestroy();
     }
 
     private void applyEdgeToEdgeInsets() {
@@ -151,7 +521,7 @@ public class MainActivity extends BridgeActivity {
 
     private void createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            CharSequence name = "SmartRun Order Alerts";
+            CharSequence name = "SmartRun: Order Management Alerts";
             String description = "Loud ringing popup alerts for incoming warehouse orders";
             int importance = NotificationManager.IMPORTANCE_HIGH;
 

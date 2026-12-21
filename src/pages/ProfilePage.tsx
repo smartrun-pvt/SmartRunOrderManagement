@@ -27,7 +27,7 @@ export const ProfilePage: React.FC = () => {
 
     // 2. Formatted human-friendly name derived from email prefix
     const targetEmail = user?.email || email || '';
-    if (!targetEmail) return 'Smartrun Operator';
+    if (!targetEmail) return 'SmartRun: Order Management Operator';
 
     const prefix = targetEmail.split('@')[0];
     const withoutNumbers = prefix.replace(/[0-9]/g, '').trim();
@@ -119,7 +119,7 @@ export const ProfilePage: React.FC = () => {
   ];
 
   return (
-    <div className="min-h-screen bg-slate-100 text-slate-900 pb-24 sm:pb-28">
+    <div className="min-h-screen bg-slate-100 text-slate-900 pb-28 sm:pb-32">
       {/* Profile Details displayed directly on background page without box design */}
       <div
         id="profile-header-banner"

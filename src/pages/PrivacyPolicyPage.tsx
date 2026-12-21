@@ -1,6 +1,14 @@
 import React, { useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { ChevronLeft } from 'lucide-react';
+import {
+  Building2,
+  ChevronLeft,
+  Clock,
+  Mail,
+  MapPin,
+  Phone,
+  ShieldCheck,
+} from 'lucide-react';
 
 export const PrivacyPolicyPage: React.FC = () => {
   const navigate = useNavigate();
@@ -61,7 +69,11 @@ export const PrivacyPolicyPage: React.FC = () => {
               Privacy Policy
             </h2>
             <p className="text-slate-600">
-              Smartrun (&ldquo;we&rdquo;, &ldquo;our&rdquo;, or &ldquo;us&rdquo;) is committed
+              SmartRun: Order Management, operated by{' '}
+              <strong className="font-semibold text-[#111111]">
+                SmartRun Material Pvt. Ltd.
+              </strong>{' '}
+              (&ldquo;we&rdquo;, &ldquo;our&rdquo;, or &ldquo;us&rdquo;), is committed
               to protecting the privacy of our authorized operators, delivery partners, and
               customers. This Privacy Policy explains how information is collected, used, stored,
               and safeguarded across our warehouse, order management, and dispatch platform.
@@ -105,7 +117,7 @@ export const PrivacyPolicyPage: React.FC = () => {
             <h3 className="text-base sm:text-lg font-semibold text-[#111111] tracking-tight">
               2. How We Use Information
             </h3>
-            <p>Information collected through Smartrun is used strictly to:</p>
+            <p>Information collected through SmartRun: Order Management is used strictly to:</p>
             <ul className="list-disc pl-5 space-y-1.5 text-slate-600">
               <li>Verify authorized administrator and operator access.</li>
               <li>Support order review, packing, SKU verification, and dispatch workflows.</li>
@@ -130,8 +142,8 @@ export const PrivacyPolicyPage: React.FC = () => {
             <p>
               Data is shared solely on a need-to-know basis with authorized internal operations
               staff, assigned delivery partners fulfilling an active order, and trusted cloud
-              infrastructure providers (such as authentication, database, hosting, and push
-              notification services) bound by security and confidentiality obligations. We may
+              infrastructure providers (such as authentication and Google Sign-In, database, maps,
+              hosting, and push notification services) bound by security and confidentiality obligations. We may
               also disclose information when required by law or valid legal process.
             </p>
           </section>
@@ -197,23 +209,94 @@ export const PrivacyPolicyPage: React.FC = () => {
           </section>
 
           {/* Section 8 */}
-          <section className="space-y-2.5 border-t border-slate-200 pt-6">
+          <section className="space-y-4 border-t border-slate-200 pt-6">
             <h3 className="text-base sm:text-lg font-semibold text-[#111111] tracking-tight">
-              8. Contact Our Privacy Team
+              8. Contact Us &amp; Grievance Redressal
             </h3>
             <p className="text-slate-600">
-              If you have questions about this Privacy Policy or wish to exercise your privacy
-              rights, please contact us:
+              If you have questions about this Privacy Policy, wish to exercise your data rights,
+              or have a grievance, our support team and designated Grievance Officer are available
+              to assist you:
             </p>
-            <div className="space-y-1 text-slate-700 pt-1">
-              <p>
-                <span className="font-medium text-[#111111]">Email:</span>{' '}
-                privacy@smartrun-warehouse.internal
-              </p>
-              <p>
-                <span className="font-medium text-[#111111]">Entity:</span> Smartrun Warehouse
-                Operations Ltd.
-              </p>
+
+            <div className="border-l-2 border-slate-300 pl-4 sm:pl-5 py-1 space-y-3">
+              <div className="flex items-start gap-2.5">
+                <Building2 className="w-[18px] h-[18px] text-[#111111] shrink-0 mt-0.5" />
+                <p className="font-semibold text-[#111111]">
+                  SmartRun Material Pvt. Ltd.
+                </p>
+              </div>
+
+              <div className="space-y-2.5 text-slate-700">
+                <div className="flex items-start gap-2.5">
+                  <MapPin className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
+                  <p>
+                    <span className="font-semibold text-[#111111]">
+                      Company &amp; Warehouse Address:
+                    </span>{' '}
+                    SmartRun Material Pvt. Ltd., Kheyadah Village, Bhagabanpur, Kolkata 700150,
+                    West Bengal, India
+                  </p>
+                </div>
+
+                <div className="flex items-start gap-2.5">
+                  <Phone className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
+                  <p>
+                    <span className="font-semibold text-[#111111]">Support Helpline:</span>{' '}
+                    <a
+                      href="tel:+918777400280"
+                      className="font-medium text-[#111111] underline underline-offset-2 hover:opacity-75 transition"
+                    >
+                      +91 87774 00280
+                    </a>
+                  </p>
+                </div>
+
+                <div className="flex items-start gap-2.5">
+                  <Mail className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
+                  <p>
+                    <span className="font-semibold text-[#111111]">Official Support Email:</span>{' '}
+                    <a
+                      href="mailto:support@smartrun.in"
+                      className="font-medium text-[#111111] underline underline-offset-2 hover:opacity-75 transition"
+                    >
+                      support@smartrun.in
+                    </a>
+                  </p>
+                </div>
+
+                <div className="flex items-start gap-2.5">
+                  <ShieldCheck className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
+                  <p>
+                    <span className="font-semibold text-[#111111]">Grievance Officer:</span>{' '}
+                    <a
+                      href="mailto:grievance@smartrun.in"
+                      className="font-medium text-[#111111] underline underline-offset-2 hover:opacity-75 transition"
+                    >
+                      grievance@smartrun.in
+                    </a>
+                  </p>
+                </div>
+
+                <div className="flex items-start gap-2.5">
+                  <Clock className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
+                  <p>
+                    <span className="font-semibold text-[#111111]">Depot Working Hours:</span>{' '}
+                    Monday to Sunday, 8:00 AM &ndash; 10:00 PM IST
+                  </p>
+                </div>
+              </div>
+
+              <div className="border-t border-slate-200 pt-3">
+                <p className="text-xs sm:text-[13px] text-slate-600 leading-relaxed">
+                  <strong className="font-semibold text-[#111111]">
+                    Statutory SLA under IT Rules, 2021:
+                  </strong>{' '}
+                  Formal data grievances submitted to our Grievance Officer are acknowledged within
+                  24 business hours and fully resolved within 15 calendar days from the date of
+                  receipt.
+                </p>
+              </div>
             </div>
           </section>
         </article>

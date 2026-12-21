@@ -304,7 +304,9 @@ export const LoginPage: React.FC = () => {
     try {
       const result = await loginWithGoogle();
       if (!result.success) {
-        setErrorMessage(result.error || 'Failed to sign in with Google.');
+        if (!result.cancelled) {
+          setErrorMessage(result.error || 'Failed to sign in with Google.');
+        }
         setGoogleLoading(false);
       }
     } catch (err: any) {
@@ -375,7 +377,7 @@ export const LoginPage: React.FC = () => {
           <div className="min-w-0">
             <h1 className="font-baloo font-extrabold text-[#0B1120] text-[24px] sm:text-[32px] lg:text-[30px] xl:text-[36px] leading-[1.06] tracking-tight">
               <span className="block">SmartRun:</span>
-              <span className="block">Orders Management</span>
+              <span className="block">Order Management</span>
             </h1>
           </div>
         </div>

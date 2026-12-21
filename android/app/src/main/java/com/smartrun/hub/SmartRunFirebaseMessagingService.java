@@ -23,7 +23,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Single owner of com.google.firebase.MESSAGING_EVENT for SmartRun HUB.
+ * Single owner of com.google.firebase.MESSAGING_EVENT for SmartRun: Order Management.
  * - Forwards token refreshes and foreground messages to Capacitor PushNotificationsPlugin.
  * - Wakes the device and rings loudly with res/raw/smartrun_order_alert.wav even when
  *   the app is backgrounded or completely closed (requires high-priority FCM data payloads).
@@ -153,7 +153,7 @@ public class SmartRunFirebaseMessagingService extends FirebaseMessagingService {
 
                 NotificationChannel channel = new NotificationChannel(
                         CHANNEL_ID,
-                        "SmartRun Order Alerts",
+                        "SmartRun: Order Management Alerts",
                         NotificationManager.IMPORTANCE_HIGH
                 );
                 channel.setDescription("Loud ringing popup alerts for incoming warehouse orders");

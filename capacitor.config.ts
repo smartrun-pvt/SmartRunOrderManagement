@@ -2,7 +2,7 @@ import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
   appId: 'com.smartrun.hub',
-  appName: 'SmartRun HUB',
+  appName: 'SmartRun: Order Management',
   webDir: 'dist',
   server: {
     androidScheme: 'https'

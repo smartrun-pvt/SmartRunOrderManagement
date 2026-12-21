@@ -12,7 +12,7 @@ import { useAuth } from '../context/AuthContext';
 
 const PRESET_REASONS = [
   'Resigning or changing operational role',
-  'No longer using Smartrun warehouse app',
+  'No longer using SmartRun: Order Management',
   'Privacy or data retention concerns',
   'Switching to a different operator account',
   'Other',
@@ -120,21 +120,31 @@ export const DeleteAccountPolicyPage: React.FC = () => {
       // Ignore storage errors and proceed safely
     }
 
-    window.setTimeout(async () => {
+    window.setTimeout(() => {
       setSubmitting(false);
       setSuccessNotice(true);
-      if (user) {
-        window.setTimeout(async () => {
-          try {
-            await logout();
-          } catch {
-            // Ensure navigation even if sign-out encounters a transient error
-          }
-          navigate('/login', { replace: true });
-        }, 2500);
-      }
-    }, 900);
+    }, 450);
   };
+
+  const deletionMailtoHref = (() => {
+    const accountEmail = (user?.email || '').trim();
+    const finalReason = reason === 'Other' ? otherReason.trim() : reason;
+    const subject = encodeURIComponent(
+      `Account Deletion Request - SmartRun: Order Management${accountEmail ? ` (${accountEmail})` : ''}`
+    );
+    const body = encodeURIComponent(
+      [
+        'Hello SmartRun Material Pvt. Ltd. Support,',
+        '',
+        'Please permanently delete my SmartRun: Order Management account and associated personal data.',
+        '',
+        `Account Email: ${accountEmail || 'Please fill in your registered email'}`,
+        `Reason: ${finalReason}`,
+        `Requested At: ${new Date().toISOString()}`,
+      ].join('\n')
+    );
+    return `mailto:support@smartrun.in?subject=${subject}&body=${body}`;
+  })();
 
   return (
     <div className="min-h-screen bg-white text-[#111111] font-sans">
@@ -173,21 +183,72 @@ export const DeleteAccountPolicyPage: React.FC = () => {
             </div>
 
             <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-              Submitting this request disables your login, revokes active sessions, and permanently deletes your account and personal data within 30 days.
+              Request permanent deletion of your{' '}
+              <strong className="font-semibold text-[#111111]">
+                SmartRun: Order Management
+              </strong>{' '}
+              account operated by{' '}
+              <strong className="font-semibold text-[#111111]">
+                SmartRun Material Pvt. Ltd.
+              </strong>
+              . Approved requests disable login, revoke active sessions, and permanently delete
+              personal account data within 30 days (billing and statutory records may be retained
+              where required by law).
             </p>
           </div>
 
           {successNotice ? (
             <div
               id="account-deletion-success"
-              className="mt-8 pt-6 border-t border-slate-200 flex items-start gap-3 text-sm text-emerald-800"
+              className="mt-8 pt-6 border-t border-slate-200 space-y-4 text-sm text-slate-700"
             >
-              <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
-              <div>
-                <p className="font-semibold text-[#111111]">Deletion Request Submitted</p>
-                <p className="text-xs sm:text-sm text-slate-600 mt-1">
-                  Your account has been scheduled for permanent deletion. Signing you out now...
-                </p>
+              <div className="flex items-start gap-3">
+                <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-semibold text-[#111111]">
+                    Complete Your Deletion Request via Email
+                  </p>
+                  <p className="text-xs sm:text-sm text-slate-600 mt-1 leading-relaxed">
+                    To verify ownership and permanently remove your account from{' '}
+                    <strong className="font-semibold text-[#111111]">
+                      SmartRun Material Pvt. Ltd.
+                    </strong>{' '}
+                    systems, please send your pre-filled request to{' '}
+                    <a
+                      href={deletionMailtoHref}
+                      className="font-medium text-[#111111] underline underline-offset-2 hover:opacity-75 transition"
+                    >
+                      support@smartrun.in
+                    </a>
+                    . Requests are acknowledged within 24 business hours and processed within 30
+                    days.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
+                <a
+                  href={deletionMailtoHref}
+                  className="flex-1 py-3 px-4 bg-[#111111] hover:bg-slate-800 text-white font-semibold text-sm text-center rounded-md transition"
+                >
+                  Email support@smartrun.in
+                </a>
+                {user && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await logout();
+                      } catch {
+                        // Ensure navigation even if sign-out encounters a transient error
+                      }
+                      navigate('/login', { replace: true });
+                    }}
+                    className="py-3 px-4 border border-slate-300 bg-white hover:bg-slate-50 text-[#111111] font-semibold text-sm rounded-md transition cursor-pointer"
+                  >
+                    Sign Out
+                  </button>
+                )}
               </div>
             </div>
           ) : (

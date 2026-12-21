@@ -673,7 +673,7 @@ export const OrdersListPage: React.FC<OrdersListPageProps> = ({ defaultTab }) =>
           {activeTab === 'to-pack' && (
             <div id="sublist-to-pack" className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
               {filteredToPackOrders.length === 0 ? (
-                <div className="md:col-span-2 bg-white rounded-2xl p-8 text-center border border-slate-100 shadow-sm">
+                <div className="md:col-span-2 min-h-[55vh] flex flex-col items-center justify-center px-6 py-12 text-center">
                   {hasSearchOrFilter ? (
                     <>
                       <p className="text-sm font-bold text-slate-700">No matching orders</p>
@@ -876,7 +876,7 @@ export const OrdersListPage: React.FC<OrdersListPageProps> = ({ defaultTab }) =>
               )}
 
               {filteredOnTheWayOrders.length === 0 ? (
-                <div className="bg-white rounded-none border border-slate-200 p-12 text-center space-y-2.5">
+                <div className="min-h-[55vh] flex flex-col items-center justify-center px-6 py-12 text-center space-y-2.5">
                   <div className="w-11 h-11 rounded-full bg-slate-100 border border-slate-200 flex items-center justify-center mx-auto text-slate-500">
                     {hasSearchOrFilter ? (
                       <Search className="w-5 h-5" />

@@ -1,7 +1,7 @@
 {
-  "name": "Smartrun",
-  "short_name": "Smartrun",
-  "description": "Smartrun warehouse operations, order fulfillment, and dispatch management mobile app.",
+  "name": "SmartRun: Order Management",
+  "short_name": "SmartRun: Order Management",
+  "description": "SmartRun: Order Management — warehouse operations, order fulfillment, and dispatch management app.",
   "start_url": "/",
   "scope": "/",
   "id": "/",

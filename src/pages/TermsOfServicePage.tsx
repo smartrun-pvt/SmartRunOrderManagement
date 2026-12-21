@@ -61,10 +61,13 @@ export const TermsOfServicePage: React.FC = () => {
               Terms of Service
             </h2>
             <p className="text-slate-600">
-              These Terms of Service govern your access to and use of the Smartrun warehouse,
-              order management, and dispatch platform. By signing in or operating within the
-              application, you agree to comply with these terms and all applicable laws and
-              internal operational policies.
+              These Terms of Service govern your access to and use of SmartRun: Order Management,
+              operated by{' '}
+              <strong className="font-semibold text-[#111111]">
+                SmartRun Material Pvt. Ltd.
+              </strong>
+              . By signing in or operating within the application, you agree to comply with these
+              terms and all applicable laws and internal operational policies.
             </p>
           </header>
 
@@ -74,10 +77,10 @@ export const TermsOfServicePage: React.FC = () => {
               1. Acceptance &amp; Authorized Access
             </h3>
             <p>
-              Smartrun is an internal operations application intended solely for authorized
+              SmartRun: Order Management is an internal operations application intended solely for authorized
               administrators, warehouse staff, packing operators, dispatch coordinators, and
               approved delivery personnel. Access is restricted to verified accounts provisioned
-              and approved by Smartrun administration.
+              and approved by SmartRun Material Pvt. Ltd. administration.
             </p>
           </section>
 
@@ -88,7 +91,7 @@ export const TermsOfServicePage: React.FC = () => {
             </h3>
             <p>
               You are responsible for maintaining the confidentiality of your sign-in
-              credentials, linked Google account, and any device used to access Smartrun.
+              credentials, linked Google account, and any device used to access SmartRun: Order Management.
               Accounts may not be shared, transferred, or delegated to unauthorized individuals.
               Any suspected unauthorized access or security incident must be reported immediately
               to your administrator so active sessions can be revoked.
@@ -122,7 +125,7 @@ export const TermsOfServicePage: React.FC = () => {
             <ul className="list-disc pl-5 space-y-1.5 text-slate-600">
               <li>
                 Do not copy, export, screenshot, store locally, or share customer contact
-                details outside the Smartrun application.
+                details outside the SmartRun: Order Management application.
               </li>
               <li>
                 Do not contact customers for any purpose unrelated to active order fulfillment
@@ -168,7 +171,7 @@ export const TermsOfServicePage: React.FC = () => {
               7. Notifications, Camera &amp; Device Permissions
             </h3>
             <p>
-              Smartrun may request optional device permissions—such as push notifications, audio
+              SmartRun: Order Management may request optional device permissions—such as push notifications, audio
               alerts, and camera access for SKU or barcode scanning—strictly to support live
               order alerts and warehouse verification workflows. You may manage or revoke these
               permissions at any time through your device or in-app settings.
@@ -196,9 +199,9 @@ export const TermsOfServicePage: React.FC = () => {
               9. Service Availability, Updates &amp; Liability
             </h3>
             <p>
-              We work to keep Smartrun reliable and available, but uninterrupted access cannot
+              We work to keep SmartRun: Order Management reliable and available, but uninterrupted access cannot
               be guaranteed during scheduled maintenance, software updates, or network outages.
-              Smartrun may modify, improve, or discontinue features as operational needs evolve.
+              SmartRun Material Pvt. Ltd. may modify, improve, or discontinue features as operational needs evolve.
               To the maximum extent permitted by applicable law, the platform is provided on an
               &ldquo;as is&rdquo; basis without warranties of any kind beyond those expressly
               required by law.
@@ -215,9 +218,23 @@ export const TermsOfServicePage: React.FC = () => {
               or security updates. Continued use of the application after updated terms are
               published constitutes acceptance of those changes. For legal inquiries or terms
               clarification, please contact{' '}
-              <span className="font-medium text-[#111111]">
-                legal@smartrun-warehouse.internal
-              </span>
+              <strong className="font-semibold text-[#111111]">
+                SmartRun Material Pvt. Ltd.
+              </strong>{' '}
+              at{' '}
+              <a
+                href="mailto:support@smartrun.in"
+                className="font-medium text-[#111111] underline underline-offset-2 hover:opacity-75 transition"
+              >
+                support@smartrun.in
+              </a>{' '}
+              or call{' '}
+              <a
+                href="tel:+918777400280"
+                className="font-medium text-[#111111] underline underline-offset-2 hover:opacity-75 transition"
+              >
+                +91 87774 00280
+              </a>
               .
             </p>
           </section>
