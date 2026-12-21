@@ -259,9 +259,11 @@ public class MainActivity extends BridgeActivity {
                 }
             }
             dispatchGoogleAuthEvent("error", null, "Unable to read Google account token.");
-        } catch (GoogleIdTokenParsingException e) {
-            dispatchGoogleAuthEvent("error", null, "Failed to parse Google sign-in token.");
         } catch (Throwable t) {
+            if (t instanceof GoogleIdTokenParsingException) {
+                dispatchGoogleAuthEvent("error", null, "Failed to parse Google sign-in token.");
+                return;
+            }
             dispatchGoogleAuthEvent("error", null, t.getMessage() != null ? t.getMessage() : "Google sign-in failed.");
         }
     }
