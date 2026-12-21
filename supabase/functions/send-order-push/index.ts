@@ -221,7 +221,7 @@ Deno.serve(async (req: Request) => {
     return jsonResponse({ error: 'Missing Supabase server credentials' }, 500);
   }
 
-  const tokensTable = (Deno.env.get('PUSH_TOKENS_TABLE') || 'device_tokens').trim();
+  const tokensTable = (Deno.env.get('PUSH_TOKENS_TABLE') || 'push_tokens').trim();
   const tokenColumn = (Deno.env.get('PUSH_TOKEN_COLUMN') || 'token').trim();
   if (!isSafeIdentifier(tokensTable) || !isSafeIdentifier(tokenColumn)) {
     return jsonResponse({ error: 'Invalid push token table configuration' }, 500);
@@ -231,11 +231,30 @@ Deno.serve(async (req: Request) => {
     auth: { persistSession: false, autoRefreshToken: false },
   });
 
-  // Load registered Android FCM tokens
+  // Load authorized admin/warehouse user IDs so delivery riders do not get warehouse order alarms
+  const { data: adminRows, error: adminErr } = await supabase
+    .from('admin_users')
+    .select('user_id');
+
+  if (adminErr) {
+    console.error('[send-order-push] Admin user lookup error:', adminErr.message);
+    return jsonResponse({ error: 'Failed to load admin users' }, 500);
+  }
+
+  const adminUserIds = Array.from(
+    new Set((adminRows ?? []).map((row: Record<string, unknown>) => String(row.user_id ?? '').trim()).filter(Boolean))
+  );
+
+  if (adminUserIds.length === 0) {
+    return jsonResponse({ sent: 0, failed: 0, pruned: 0 }, 200);
+  }
+
+  // Load registered Android FCM tokens for admin/warehouse accounts only
   const { data: rows, error: dbError } = await supabase
     .from(tokensTable)
     .select(tokenColumn)
-    .eq('platform', 'android');
+    .eq('platform', 'android')
+    .in('user_id', adminUserIds);
 
   if (dbError) {
     console.error('[send-order-push] Token lookup error:', dbError.message);
