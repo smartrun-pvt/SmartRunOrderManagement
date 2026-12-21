@@ -23,5 +23,5 @@
     "allowImportingTsExtensions": true,
     "noEmit": true
   },
-  "exclude": ["public", "dist", "android", "node_modules"]
+  "exclude": ["public", "dist", "android", "node_modules", "supabase"]
 }
