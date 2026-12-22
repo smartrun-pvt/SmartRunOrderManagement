@@ -8,7 +8,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "test": "tsx --test src/utils/orderHelpers.test.ts",
+    "test": "tsx --test src/utils/orderHelpers.test.ts src/utils/securityHelpers.test.ts",
     "lint": "tsc --noEmit",
     "cap:copy": "npx cap copy android",
     "cap:update": "npx cap update android",

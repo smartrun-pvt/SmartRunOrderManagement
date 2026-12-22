@@ -2,6 +2,7 @@ import React, { useEffect, useState, useCallback } from 'react';
 import { Product } from '../types';
 import { fetchProductsList } from '../services/productService';
 import { formatCurrency } from '../utils/formatters';
+import { isSafeImageUrl } from '../utils/securityHelpers';
 import {
   Layers,
   Search,
@@ -152,7 +153,7 @@ export const ProductsStockPage: React.FC = () => {
                     <tr key={prod.id} className="hover:bg-slate-50/70 transition">
                       <td className="py-3 px-4">
                         <div className="flex items-center gap-3">
-                          {prod.image_urls && prod.image_urls[0] ? (
+                          {prod.image_urls && isSafeImageUrl(prod.image_urls[0]) ? (
                             <img
                               src={prod.image_urls[0]}
                               alt={prod.name}

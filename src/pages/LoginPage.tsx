@@ -4,6 +4,7 @@ import { Capacitor } from '@capacitor/core';
 import { Browser } from '@capacitor/browser';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabaseClient';
+import { isSafeRedirectPath, resolveSafeAuthRedirectUrl } from '../utils/securityHelpers';
 import {
   AlertCircle,
   CheckCircle2,
@@ -30,6 +31,11 @@ export const LoginPage: React.FC = () => {
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
   const [isInputFocused, setIsInputFocused] = useState(false);
   const [isKeyboardOpen, setIsKeyboardOpen] = useState(false);
+  const [viewportMetrics, setViewportMetrics] = useState<{
+    height: number | null;
+    offsetTop: number;
+    isLandscape: boolean;
+  }>({ height: null, offsetTop: 0, isLandscape: false });
 
   const mainSheetRef = useRef<HTMLElement | null>(null);
   const emailInputRef = useRef<HTMLInputElement | null>(null);
@@ -44,8 +50,7 @@ export const LoginPage: React.FC = () => {
   const rawFromState = (location.state as { from?: { pathname?: string; search?: string } } | null)
     ?.from;
   const candidateFrom = `${rawFromState?.pathname || ''}${rawFromState?.search || ''}`;
-  const from =
-    candidateFrom.startsWith('/') && !candidateFrom.startsWith('//') ? candidateFrom : '/';
+  const from = isSafeRedirectPath(candidateFrom) ? candidateFrom : '/';
 
   // Navigate if already verified admin
   useEffect(() => {
@@ -76,33 +81,53 @@ export const LoginPage: React.FC = () => {
     };
   }, []);
 
-  // Detect soft keyboard open via visualViewport resize (for mobile browsers & Android WebView)
+  // Track exact visual viewport height & offset for iOS Safari, Android Chrome, and Android WebView
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const vv = window.visualViewport;
     if (!vv) return;
 
-    baseViewportRef.current = { width: vv.width, height: vv.height };
-
-    const handleResize = () => {
+    const updateMetrics = () => {
       // Ignore pinch-zoom resizes so zooming does not falsely lift the sheet
       if (typeof vv.scale === 'number' && vv.scale > 1.05) {
         return;
       }
+
       const current = baseViewportRef.current;
+      const isLandscape = window.innerWidth > window.innerHeight;
+
       // Reset baseline on orientation change or meaningful width change
       if (!current || Math.abs(vv.width - current.width) > 80 || vv.height > current.height) {
         baseViewportRef.current = { width: vv.width, height: vv.height };
         setIsKeyboardOpen(false);
+        setViewportMetrics({ height: null, offsetTop: 0, isLandscape });
         return;
       }
+
       const heightDrop = current.height - vv.height;
-      setIsKeyboardOpen(heightDrop > 110);
+      const keyboardVisible = heightDrop > 110;
+      setIsKeyboardOpen(keyboardVisible);
+      setViewportMetrics({
+        height: keyboardVisible ? Math.round(vv.height) : null,
+        offsetTop: keyboardVisible ? Math.max(0, Math.round(vv.offsetTop)) : 0,
+        isLandscape,
+      });
     };
 
-    vv.addEventListener('resize', handleResize);
+    baseViewportRef.current = { width: vv.width, height: vv.height };
+    setViewportMetrics({
+      height: null,
+      offsetTop: 0,
+      isLandscape: window.innerWidth > window.innerHeight,
+    });
+
+    vv.addEventListener('resize', updateMetrics);
+    vv.addEventListener('scroll', updateMetrics);
+    window.addEventListener('orientationchange', updateMetrics);
     return () => {
-      vv.removeEventListener('resize', handleResize);
+      vv.removeEventListener('resize', updateMetrics);
+      vv.removeEventListener('scroll', updateMetrics);
+      window.removeEventListener('orientationchange', updateMetrics);
     };
   }, []);
 
@@ -160,13 +185,17 @@ export const LoginPage: React.FC = () => {
   }, []);
 
   const shouldLiftSheet = isInputFocused || isKeyboardOpen;
+  const isCompactLandscape = viewportMetrics.isLandscape && (viewportMetrics.height ?? (typeof window !== 'undefined' ? window.innerHeight : 900)) <= 540;
 
-  // Ensure the active input stays cleanly positioned at the top of the lifted white sheet
+  // Keep the focused input smoothly visible inside the sheet when typing
   useEffect(() => {
     if (shouldLiftSheet && mainSheetRef.current) {
-      mainSheetRef.current.scrollTo({ top: 0, behavior: 'smooth' });
+      const target = step === 'password' ? passwordInputRef.current : emailInputRef.current;
+      if (target) {
+        target.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      }
     }
-  }, [shouldLiftSheet]);
+  }, [shouldLiftSheet, step]);
 
   // Ensure inline error/info alerts scroll into view when triggered from lower controls (e.g. Google button)
   useEffect(() => {
@@ -280,7 +309,9 @@ export const LoginPage: React.FC = () => {
     setResetLoading(true);
     try {
       const redirectTo =
-        typeof window !== 'undefined' ? `${window.location.origin}/login` : undefined;
+        typeof window !== 'undefined'
+          ? resolveSafeAuthRedirectUrl(window.location.origin, 'https://order.smartrun.in', '/login')
+          : undefined;
       const { error } = await supabase.auth.resetPasswordForEmail(normalizedEmail, {
         redirectTo,
       });
@@ -335,8 +366,20 @@ export const LoginPage: React.FC = () => {
     }
   };
 
+  const isMobileViewport = typeof window !== 'undefined' ? window.innerWidth < 1024 : true;
+  const rootStyle: React.CSSProperties | undefined =
+    isMobileViewport && isKeyboardOpen && viewportMetrics.height
+      ? {
+          height: `${viewportMetrics.height}px`,
+          transform: viewportMetrics.offsetTop > 0 ? `translateY(${viewportMetrics.offsetTop}px)` : undefined,
+        }
+      : undefined;
+
   return (
-    <div className="relative h-[100dvh] w-full overflow-hidden flex flex-col lg:flex-row bg-[#FFD100] lg:bg-white font-sans antialiased text-slate-900">
+    <div
+      style={rootStyle}
+      className="relative h-[100dvh] w-full overflow-hidden flex flex-col lg:flex-row bg-[#FFD100] lg:bg-white font-sans antialiased text-slate-900"
+    >
       {/* Desktop Diagonal Yellow Backdrop */}
       <svg
         aria-hidden="true"
@@ -347,17 +390,23 @@ export const LoginPage: React.FC = () => {
         <polygon points="0,0 56,0 38,100 0,100" fill="#FFD100" />
       </svg>
 
-      {/* Fixed Top Brand Hero (Phone: 50% at rest, gently compacts when keyboard opens) / Left Brand Panel (Desktop) */}
+      {/* Fixed Top Brand Hero (Phone: 50% at rest; when keyboard opens, fills remaining top space so form rests comfortably above keyboard) / Left Brand Panel (Desktop) */}
       <header
-        className={`relative z-10 shrink-0 lg:w-[46%] lg:h-full bg-[#FFD100] lg:bg-transparent pt-safe flex items-center justify-center px-5 lg:py-8 lg:pl-10 lg:pr-6 transition-[height,padding] duration-250 ease-out [@media(max-height:540px)]:h-[112px] [@media(max-height:540px)]:min-h-[96px] [@media(max-height:540px)]:py-2.5 lg:[@media(max-height:540px)]:h-full lg:[@media(max-height:540px)]:min-h-0 lg:[@media(max-height:540px)]:py-4 ${
-          shouldLiftSheet
-            ? 'h-[30dvh] min-h-[170px] max-h-[240px] py-4 lg:min-h-0 lg:max-h-none'
-            : 'h-1/2 py-6'
+        className={`relative z-10 lg:shrink-0 lg:w-[46%] lg:h-full bg-[#FFD100] lg:bg-transparent pt-safe flex items-center justify-center px-5 lg:py-8 lg:pl-10 lg:pr-6 transition-[height,padding,flex] duration-250 ease-out ${
+          isCompactLandscape
+            ? 'shrink-0 h-[104px] py-2 lg:h-full lg:py-4'
+            : shouldLiftSheet
+            ? 'flex-1 min-h-[108px] py-4 lg:flex-none lg:min-h-0'
+            : 'shrink-0 h-1/2 py-6'
         }`}
       >
         <div
-          className={`flex items-center justify-center gap-3.5 sm:gap-4 max-w-full origin-center transition-transform duration-250 ease-out [@media(max-height:540px)]:scale-[0.88] lg:[@media(max-height:540px)]:scale-100 ${
-            shouldLiftSheet ? 'scale-[0.92] lg:scale-100' : 'scale-100'
+          className={`flex items-center justify-center gap-3.5 sm:gap-4 max-w-full origin-center transition-transform duration-250 ease-out ${
+            isCompactLandscape
+              ? 'scale-[0.86] lg:scale-100'
+              : shouldLiftSheet
+              ? 'scale-[0.94] lg:scale-100'
+              : 'scale-100'
           }`}
         >
           {/* Rounded Logo Badge with SmartRun Truck Logo */}
@@ -383,12 +432,22 @@ export const LoginPage: React.FC = () => {
         </div>
       </header>
 
-      {/* Scrollable White Sheet (Phone: lifts smoothly with keyboard, hidden scrollbar) / Right White Panel (Desktop) */}
+      {/* Scrollable White Sheet (Phone: hugs keyboard cleanly when typing so inputs sit just above keyboard, hidden scrollbar) / Right White Panel (Desktop) */}
       <main
         ref={mainSheetRef}
-        className="relative z-20 flex-1 min-h-0 lg:h-full lg:w-[54%] bg-white rounded-t-[28px] lg:rounded-none overflow-y-auto overscroll-contain no-scrollbar flex flex-col shadow-[0_-6px_28px_rgba(11,17,32,0.08)] lg:shadow-none"
+        className={`relative z-20 lg:flex-1 lg:h-full lg:w-[54%] lg:max-h-none bg-white rounded-t-[28px] lg:rounded-none overflow-y-auto overscroll-contain no-scrollbar flex flex-col shadow-[0_-6px_28px_rgba(11,17,32,0.08)] lg:shadow-none ${
+          shouldLiftSheet && !isCompactLandscape
+            ? 'shrink-0 max-h-[calc(100%-108px)]'
+            : 'flex-1 min-h-0'
+        }`}
       >
-        <div className="w-full max-w-[420px] mx-auto px-6 sm:px-8 pt-6 sm:pt-8 lg:my-auto pb-5">
+        <div
+          className={`w-full max-w-[420px] mx-auto px-6 sm:px-8 lg:my-auto ${
+            shouldLiftSheet && !isCompactLandscape
+              ? 'pt-5 pb-5'
+              : 'pt-6 sm:pt-8 pb-5'
+          }`}
+        >
           {/* Inline Error Alert */}
           {errorMessage && (
             <div
@@ -616,8 +675,12 @@ export const LoginPage: React.FC = () => {
           </p>
         </div>
 
-        {/* Footer (Matching Reference Screenshot) */}
-        <footer className="mt-auto pt-4 pb-safe px-6 text-center shrink-0">
+        {/* Footer (hidden on mobile while keyboard is open so the input rests comfortably just above the keyboard) */}
+        <footer
+          className={`mt-auto pt-4 pb-safe px-6 text-center shrink-0 ${
+            shouldLiftSheet && !isCompactLandscape ? 'hidden lg:block' : 'block'
+          }`}
+        >
           <div className="inline-flex items-center justify-center gap-1.5 text-[12px] text-slate-500 pb-2">
             <Copyright className="w-3.5 h-3.5 text-slate-500 shrink-0" />
             <span>2026 SmartRun Material Pvt. Ltd.</span>

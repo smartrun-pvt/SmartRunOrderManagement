@@ -7,6 +7,7 @@ import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { formatErrorMessage } from '../utils/orderHelpers';
 import { formatCurrency, formatDateTime, formatShortId } from '../utils/formatters';
+import { isSafeImageUrl, sanitizePhone } from '../utils/securityHelpers';
 import {
   Bike,
   ChevronLeft,
@@ -26,20 +27,6 @@ interface HistoryOrderDetailViewProps {
   onOrderUpdated?: (updated: Order) => void;
 }
 
-const isSafeImageUrl = (url?: string | null): url is string => {
-  if (!url || typeof url !== 'string') return false;
-  const trimmed = url.trim();
-  return (
-    trimmed.startsWith('https://') ||
-    trimmed.startsWith('http://') ||
-    trimmed.startsWith('/')
-  );
-};
-
-const sanitizePhone = (phone?: string | null): string => {
-  if (!phone || typeof phone !== 'string') return '';
-  return phone.replace(/[^\d+]/g, '');
-};
 
 const getInitials = (name?: string | null): string => {
   const cleaned = (name || '').trim();

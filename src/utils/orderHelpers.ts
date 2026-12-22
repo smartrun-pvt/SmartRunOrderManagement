@@ -11,11 +11,15 @@ const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 const VALID_ADMIN_ROLES: readonly AdminRole[] = ['warehouse', 'admin', 'super_admin'];
 
 /**
- * Strips PostgREST filter-breaking characters (commas, parens, %, *) from user search input.
+ * Strips PostgREST filter-breaking characters, quotes, backslashes, and control chars from user search input.
  */
 export function sanitizeSearchTerm(raw: string | null | undefined): string {
   if (!raw || typeof raw !== 'string') return '';
-  return raw.replace(/[,()%*]/g, '').trim();
+  return raw
+    .replace(/[\u0000-\u001F\u007F]/g, '')
+    .replace(/[,()%*\\"']/g, '')
+    .trim()
+    .slice(0, 120);
 }
 
 /**
@@ -113,7 +117,8 @@ export function isBrowserOffline(): boolean {
 }
 
 /**
- * Removes all localStorage keys starting with `gr_admin_`.
+ * Removes all admin session/PII localStorage keys (`gr_admin_*`, `gr_order_*`, and
+ * `smartrun_account_deletion_requests`) so shared warehouse devices never leak data across accounts.
  */
 export function clearAdminLocalStorage(): void {
   if (typeof window === 'undefined' || !window.localStorage) return;
@@ -121,13 +126,18 @@ export function clearAdminLocalStorage(): void {
     const keysToRemove: string[] = [];
     for (let i = 0; i < window.localStorage.length; i++) {
       const key = window.localStorage.key(i);
-      if (key && key.startsWith('gr_admin_')) {
+      if (
+        key &&
+        (key.startsWith('gr_admin_') ||
+          key.startsWith('gr_order_') ||
+          key === 'smartrun_account_deletion_requests')
+      ) {
         keysToRemove.push(key);
       }
     }
     keysToRemove.forEach((key) => window.localStorage.removeItem(key));
   } catch (err) {
-    console.warn('[orderHelpers] Failed to clear gr_admin_ localStorage keys:', err);
+    console.warn('[orderHelpers] Failed to clear admin localStorage keys:', err);
   }
 }
 
@@ -311,7 +321,7 @@ export function matchesOrderSearchQuery(
   order: Partial<Order> & { items?: any[]; customer_name?: string | null },
   rawQuery: string | null | undefined
 ): boolean {
-  const q = (rawQuery || '').trim().toLowerCase();
+  const q = typeof rawQuery === 'string' ? rawQuery.trim().slice(0, 120).toLowerCase() : '';
   if (!q) return true;
 
   const qNoHash = q.replace(/^#+/, '').trim();

@@ -25,6 +25,7 @@ import {
   getPaymentBadge,
 } from '../utils/formatters';
 import { formatErrorMessage, isOrderOnTheWay } from '../utils/orderHelpers';
+import { isSafeImageUrl, isValidOrderId, safeJsonParseBooleanMap, sanitizePhone } from '../utils/securityHelpers';
 import {
   ChevronLeft,
   Package,
@@ -43,20 +44,6 @@ import {
   Ban,
 } from 'lucide-react';
 
-const isSafeImageUrl = (url?: string | null): url is string => {
-  if (!url || typeof url !== 'string') return false;
-  const trimmed = url.trim();
-  return (
-    trimmed.startsWith('https://') ||
-    trimmed.startsWith('http://') ||
-    trimmed.startsWith('/')
-  );
-};
-
-const sanitizePhone = (phone?: string | null): string => {
-  if (!phone || typeof phone !== 'string') return '';
-  return phone.replace(/[^\d+]/g, '');
-};
 
 const getInitials = (name?: string | null): string => {
   const cleaned = (name || '').trim();
@@ -197,15 +184,31 @@ export const OrderDetailPage: React.FC = () => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
 
+  const detailSeqRef = useRef<number>(0);
+
   // Item Checklist State (square tick box beside product image)
   const [checkedItemIds, setCheckedItemIds] = useState<Record<string, boolean>>(() => {
+    if (!isValidOrderId(id)) return {};
     try {
       const saved = localStorage.getItem(`gr_order_${id}_checked_items`);
-      return saved ? JSON.parse(saved) : {};
+      return safeJsonParseBooleanMap(saved);
     } catch {
       return {};
     }
   });
+
+  useEffect(() => {
+    if (!isValidOrderId(id)) {
+      setCheckedItemIds({});
+      return;
+    }
+    try {
+      const saved = localStorage.getItem(`gr_order_${id}_checked_items`);
+      setCheckedItemIds(safeJsonParseBooleanMap(saved));
+    } catch {
+      setCheckedItemIds({});
+    }
+  }, [id]);
 
   const toggleItemCheck = (itemId: string) => {
     setCheckedItemIds((prev) => {
@@ -236,8 +239,17 @@ export const OrderDetailPage: React.FC = () => {
   };
 
   const loadDetails = async () => {
-    if (!id) return;
+    if (!isValidOrderId(id)) {
+      detailSeqRef.current++;
+      setOrder(null);
+      setItems([]);
+      setDelivery(null);
+      setError('Invalid order ID.');
+      setLoading(false);
+      return;
+    }
 
+    const seq = ++detailSeqRef.current;
     setLoading(true);
     setError(null);
 
@@ -246,21 +258,29 @@ export const OrderDetailPage: React.FC = () => {
       const deliveryData = isCached
         ? loadedOrder.delivery || null
         : await fetchDeliveryByOrderId(id).catch(() => loadedOrder.delivery || null);
+      if (seq !== detailSeqRef.current) return;
       setOrder(loadedOrder);
       setItems(loadedOrder.order_items || []);
       setDelivery(deliveryData);
       setFromCache(isCached);
     } catch (err) {
+      if (seq !== detailSeqRef.current) return;
       const msg = formatErrorMessage(err, 'Failed to load order information.');
       setError(msg);
       showToast(msg, 'error');
     } finally {
-      setLoading(false);
+      if (seq === detailSeqRef.current) {
+        setLoading(false);
+      }
     }
   };
 
   useEffect(() => {
     loadDetails();
+
+    if (!isValidOrderId(id)) {
+      return;
+    }
 
     const channel = supabase
       .channel(`order_detail_view_${id}`)
@@ -272,6 +292,7 @@ export const OrderDetailPage: React.FC = () => {
       .subscribe();
 
     return () => {
+      detailSeqRef.current++;
       supabase.removeChannel(channel);
     };
   }, [id]);
@@ -509,6 +530,7 @@ export const OrderDetailPage: React.FC = () => {
               </p>
               <input
                 type="text"
+                maxLength={300}
                 value={cancelReason}
                 onChange={(e) => setCancelReason(e.target.value)}
                 placeholder="Reason for cancellation (optional)"
@@ -1397,6 +1419,7 @@ export const OrderDetailPage: React.FC = () => {
             </p>
             <input
               type="text"
+              maxLength={300}
               value={cancelReason}
               onChange={(e) => setCancelReason(e.target.value)}
               placeholder="Reason for cancellation (optional)"

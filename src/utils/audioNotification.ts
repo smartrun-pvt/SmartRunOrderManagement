@@ -105,8 +105,7 @@ export async function unlockAudioContext(): Promise<boolean> {
 
     audioUnlocked = ctx.state === 'running';
     return audioUnlocked;
-  } catch (e) {
-    console.warn('Failed to unlock AudioContext:', e);
+  } catch {
     return false;
   }
 }

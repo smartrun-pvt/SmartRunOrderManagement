@@ -4,6 +4,7 @@ import { supabase } from '../lib/supabaseClient';
 import { Order, OrderItem } from '../types';
 import { formatCurrency, formatShortId } from '../utils/formatters';
 import { OfflineBanner } from './OfflineBanner';
+import { isSafeImageUrl, sanitizePhone } from '../utils/securityHelpers';
 import {
   Check,
   ChevronLeft,
@@ -25,20 +26,6 @@ export interface ToPackOrderDetailViewProps {
   onRejectOrder: () => void;
 }
 
-const isSafeImageUrl = (url?: string | null): url is string => {
-  if (!url || typeof url !== 'string') return false;
-  const trimmed = url.trim();
-  return (
-    trimmed.startsWith('https://') ||
-    trimmed.startsWith('http://') ||
-    trimmed.startsWith('/')
-  );
-};
-
-const sanitizePhone = (phone?: string | null): string => {
-  if (!phone || typeof phone !== 'string') return '';
-  return phone.replace(/[^\d+]/g, '');
-};
 
 const getInitials = (name?: string | null): string => {
   const cleaned = (name || '').trim();

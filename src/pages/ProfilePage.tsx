@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { BottomNavBar } from '../components/BottomNavBar';
+import { isSafeImageUrl } from '../utils/securityHelpers';
 
 export const ProfilePage: React.FC = () => {
   const navigate = useNavigate();
@@ -46,12 +47,13 @@ export const ProfilePage: React.FC = () => {
 
   const userEmail = user?.email || email || '';
 
-  // Gmail avatar image URL if provided by Google OAuth
-  const googleAvatarUrl =
+  // Gmail avatar image URL if provided by Google OAuth (strictly validated)
+  const rawAvatarUrl =
     user?.user_metadata?.avatar_url ||
     user?.user_metadata?.picture ||
     user?.photoURL ||
     null;
+  const googleAvatarUrl = isSafeImageUrl(rawAvatarUrl) ? rawAvatarUrl : null;
 
   // Single initial for fallback avatar
   const avatarInitial = displayName.charAt(0).toUpperCase() || 'O';

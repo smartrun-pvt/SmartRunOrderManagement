@@ -1,6 +1,6 @@
 {
 	"appId": "com.smartrun.hub",
-	"appName": "SmartRun HUB",
+	"appName": "SmartRun: Order Management",
 	"webDir": "dist",
 	"server": {
 		"androidScheme": "https"

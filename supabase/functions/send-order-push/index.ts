@@ -38,11 +38,23 @@ function jsonResponse(body: Record<string, unknown>, status = 200): Response {
   });
 }
 
-function timingSafeEqual(a: string, b: string): boolean {
+const MAX_REQUEST_BODY_BYTES = 65_536;
+const MAX_PUSH_TOKENS_PER_EVENT = 200;
+const SAFE_ORDER_ID_REGEX = /^[A-Za-z0-9_-]{1,64}$/;
+const CONTROL_CHARS_REGEX = /[\u0000-\u001F\u007F]+/g;
+
+function stripControlChars(value: string, maxLength: number): string {
+  return value.replace(CONTROL_CHARS_REGEX, ' ').trim().slice(0, maxLength);
+}
+
+async function timingSafeEqual(a: string, b: string): Promise<boolean> {
   const enc = new TextEncoder();
-  const ab = enc.encode(a);
-  const bb = enc.encode(b);
-  if (ab.length !== bb.length) return false;
+  const [hashA, hashB] = await Promise.all([
+    crypto.subtle.digest('SHA-256', enc.encode(a)),
+    crypto.subtle.digest('SHA-256', enc.encode(b)),
+  ]);
+  const ab = new Uint8Array(hashA);
+  const bb = new Uint8Array(hashB);
   let diff = 0;
   for (let i = 0; i < ab.length; i++) {
     diff |= ab[i] ^ bb[i];
@@ -100,11 +112,15 @@ function parseServiceAccount(): FirebaseServiceAccount {
   if (!parsed.project_id || !parsed.client_email || !parsed.private_key) {
     throw new Error('Invalid FIREBASE_SERVICE_ACCOUNT_JSON shape');
   }
+  const tokenUri = (parsed.token_uri || DEFAULT_TOKEN_URI).trim();
+  if (tokenUri !== DEFAULT_TOKEN_URI) {
+    throw new Error('Untrusted token_uri in FIREBASE_SERVICE_ACCOUNT_JSON');
+  }
   return {
     project_id: parsed.project_id,
     client_email: parsed.client_email,
     private_key: parsed.private_key,
-    token_uri: parsed.token_uri || DEFAULT_TOKEN_URI,
+    token_uri: tokenUri,
   };
 }
 
@@ -192,13 +208,26 @@ Deno.serve(async (req: Request) => {
   // Verify shared webhook secret before doing any privileged work
   const webhookSecret = Deno.env.get('ORDER_PUSH_WEBHOOK_SECRET')?.trim();
   const providedSecret = req.headers.get('x-webhook-secret')?.trim() || '';
-  if (!webhookSecret || !timingSafeEqual(providedSecret, webhookSecret)) {
+  if (!webhookSecret || !(await timingSafeEqual(providedSecret, webhookSecret))) {
     return jsonResponse({ error: 'Unauthorized' }, 401);
+  }
+
+  const contentLengthHeader = Number(req.headers.get('content-length') || '0');
+  if (Number.isFinite(contentLengthHeader) && contentLengthHeader > MAX_REQUEST_BODY_BYTES) {
+    return jsonResponse({ error: 'Payload too large' }, 413);
   }
 
   let payload: WebhookPayload;
   try {
-    payload = (await req.json()) as WebhookPayload;
+    const rawBody = await req.text();
+    if (new TextEncoder().encode(rawBody).byteLength > MAX_REQUEST_BODY_BYTES) {
+      return jsonResponse({ error: 'Payload too large' }, 413);
+    }
+    const parsed = JSON.parse(rawBody);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return jsonResponse({ error: 'Invalid JSON payload' }, 400);
+    }
+    payload = parsed as WebhookPayload;
   } catch {
     return jsonResponse({ error: 'Invalid JSON payload' }, 400);
   }
@@ -210,8 +239,11 @@ Deno.serve(async (req: Request) => {
 
   const order = payload.record;
   const orderId = String(order.id).trim();
+  if (!SAFE_ORDER_ID_REGEX.test(orderId)) {
+    return jsonResponse({ error: 'Invalid order ID format' }, 400);
+  }
   const normalizedStatus = String(order.status ?? '').trim().toLowerCase();
-  if (!orderId || !PENDING_STATUSES.has(normalizedStatus)) {
+  if (!PENDING_STATUSES.has(normalizedStatus)) {
     return jsonResponse({ skipped: true, reason: 'Order status is not pending' }, 200);
   }
 
@@ -265,9 +297,9 @@ Deno.serve(async (req: Request) => {
     new Set(
       (rows ?? [])
         .map((row: Record<string, unknown>) => String(row[tokenColumn] ?? '').trim())
-        .filter((token) => token.length > 0)
+        .filter((token) => token.length > 0 && token.length <= 4096)
     )
-  );
+  ).slice(0, MAX_PUSH_TOKENS_PER_EVENT);
 
   if (tokens.length === 0) {
     return jsonResponse({ sent: 0, failed: 0, pruned: 0 }, 200);
@@ -279,14 +311,17 @@ Deno.serve(async (req: Request) => {
     account = parseServiceAccount();
     accessToken = await getFirebaseAccessToken(account);
   } catch (err) {
-    console.error('[send-order-push] Firebase auth error:', err instanceof Error ? err.message : err);
+    console.error('[send-order-push] Firebase auth error:', err instanceof Error ? err.message : 'auth failed');
     return jsonResponse({ error: 'Firebase authentication failed' }, 500);
   }
 
-  const shortId = (order.short_id || orderId.slice(0, 8)).toString().trim().toUpperCase();
-  const customerName = String(order.recipient_name || 'Customer').trim().slice(0, 80);
+  const shortId = stripControlChars(
+    (order.short_id || orderId.slice(0, 8)).toString().toUpperCase(),
+    24
+  );
+  const customerName = stripControlChars(String(order.recipient_name || 'Customer'), 80) || 'Customer';
   const amount = formatAmount(order.total_amount);
-  const city = String(order.city || 'Express Delivery').trim().slice(0, 60);
+  const city = stripControlChars(String(order.city || 'Express Delivery'), 60) || 'Express Delivery';
   const title = `New Order Received #${shortId}`;
   const body = `${customerName} • Rs.${amount} • ${city}`;
 

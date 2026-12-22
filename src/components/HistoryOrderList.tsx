@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Order, OrderItem } from '../types';
 import { formatShortDropLocation, formatShortId } from '../utils/formatters';
+import { buildSafeOrderPath, isSafeImageUrl } from '../utils/securityHelpers';
 import { Bike, MapPin, Package, ShoppingBag, Target, User } from 'lucide-react';
 
 export interface HistoryOrderListProps {
@@ -10,15 +11,6 @@ export interface HistoryOrderListProps {
   getTimestamp: (order: Order) => string | undefined | null;
 }
 
-const isSafeImageUrl = (url?: string | null): url is string => {
-  if (!url || typeof url !== 'string') return false;
-  const trimmed = url.trim();
-  return (
-    trimmed.startsWith('https://') ||
-    trimmed.startsWith('http://') ||
-    trimmed.startsWith('/')
-  );
-};
 
 const getOrderItems = (order: Order): OrderItem[] => {
   if (Array.isArray(order.order_items) && order.order_items.length > 0) {
@@ -200,7 +192,7 @@ export const HistoryOrderList: React.FC<HistoryOrderListProps> = ({
                 <Link
                   key={order.id}
                   id={`${statusLabel.toLowerCase().replace(/\s+/g, '-')}-row-${order.id}`}
-                  to={`/orders/${order.id}`}
+                  to={buildSafeOrderPath(order.id)}
                   className="block py-3.5 focus:outline-none"
                 >
                   <div className="flex items-start gap-3">

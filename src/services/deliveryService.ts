@@ -1,11 +1,8 @@
 import { supabase } from '../lib/supabaseClient';
 import { withSkewRetry } from '../utils/supabaseHelper';
 import { formatErrorMessage } from '../utils/orderHelpers';
-import {
-  DeliveryPartner,
-  Delivery,
-  DeliveryStatus,
-} from '../types';
+import { isSafeImageUrl, isValidOrderId, stripControlChars } from '../utils/securityHelpers';
+import { DeliveryPartner, Delivery, DeliveryStatus } from '../types';
 
 const PARTNER_COLUMNS =
   'id, name, phone, vehicle_type, vehicle_number, is_active, rating, avatar_url, status, current_hub, created_at, updated_at';
@@ -19,6 +16,14 @@ const ALLOWED_DELIVERY_STATUSES: readonly DeliveryStatus[] = [
   'in_transit',
   'delivered',
   'failed',
+];
+
+const ALLOWED_VEHICLE_TYPES: readonly DeliveryPartner['vehicle_type'][] = [
+  'bike',
+  'scooter',
+  'auto',
+  'van',
+  'tempo',
 ];
 
 function normalizeDeliveryStatus(status: string | null | undefined): DeliveryStatus {
@@ -143,21 +148,38 @@ export async function fetchDeliveryPartners(): Promise<DeliveryPartner[]> {
 export async function saveDeliveryPartner(
   partner: Partial<DeliveryPartner> & { name: string; phone: string }
 ): Promise<DeliveryPartner> {
+  const cleanName = stripControlChars(partner.name, 100);
+  const cleanPhone = stripControlChars(partner.phone, 24);
+  if (!cleanName || !cleanPhone) {
+    throw new Error('Name and phone number are required.');
+  }
+  const safeVehicleType: DeliveryPartner['vehicle_type'] = ALLOWED_VEHICLE_TYPES.includes(
+    partner.vehicle_type as DeliveryPartner['vehicle_type']
+  )
+    ? (partner.vehicle_type as DeliveryPartner['vehicle_type'])
+    : 'bike';
+  const rawRating = Number(partner.rating ?? 5.0);
+  const safeRating = Number.isFinite(rawRating) ? Math.min(5, Math.max(0, rawRating)) : 5.0;
+  const safeAvatarUrl = isSafeImageUrl(partner.avatar_url) ? partner.avatar_url : null;
+
   const nowIso = new Date().toISOString();
   const payload: Record<string, any> = {
-    name: partner.name.trim(),
-    phone: partner.phone.trim(),
-    vehicle_type: partner.vehicle_type || 'bike',
-    vehicle_number: (partner.vehicle_number || '').trim().toUpperCase(),
-    is_active: partner.is_active ?? true,
-    rating: Number(partner.rating ?? 5.0),
-    avatar_url: partner.avatar_url || null,
-    status: partner.status ?? null,
-    current_hub: partner.current_hub ?? null,
+    name: cleanName,
+    phone: cleanPhone,
+    vehicle_type: safeVehicleType,
+    vehicle_number: stripControlChars(partner.vehicle_number, 32).toUpperCase(),
+    is_active: Boolean(partner.is_active ?? true),
+    rating: safeRating,
+    avatar_url: safeAvatarUrl,
+    status: partner.status ? stripControlChars(partner.status, 40) : null,
+    current_hub: partner.current_hub ? stripControlChars(partner.current_hub, 80) : null,
     updated_at: nowIso,
   };
 
   if (partner.id) {
+    if (!isValidOrderId(partner.id)) {
+      throw new Error('Invalid delivery partner ID.');
+    }
     const { data, error } = await supabase
       .from('delivery_partners')
       .update(payload)
@@ -193,6 +215,9 @@ export async function togglePartnerActiveStatus(
   partnerId: string,
   isActive: boolean
 ): Promise<DeliveryPartner> {
+  if (!isValidOrderId(partnerId)) {
+    throw new Error('Invalid delivery partner ID.');
+  }
   const { data, error } = await supabase
     .from('delivery_partners')
     .update({ is_active: isActive, updated_at: new Date().toISOString() })
@@ -219,7 +244,7 @@ export async function deleteDeliveryPartner(partnerId: string): Promise<Delivery
  * Fetches a single rider by ID from `delivery_partners`.
  */
 export async function fetchRiderById(partnerId: string): Promise<DeliveryPartner | null> {
-  if (!partnerId) return null;
+  if (!isValidOrderId(partnerId)) return null;
 
   const { data, error } = await withSkewRetry(
     () =>
@@ -277,7 +302,7 @@ export async function fetchAllAssignedDeliveries(): Promise<Record<string, Deliv
  * Fetches the delivery record for a specific order from Supabase.
  */
 export async function fetchDeliveryByOrderId(orderId: string): Promise<Delivery | null> {
-  if (!orderId) return null;
+  if (!isValidOrderId(orderId)) return null;
 
   const { data, error } = await withSkewRetry(
     () =>
@@ -318,15 +343,15 @@ export async function assignDeliveryPartner(
   estimatedMinutes = 30,
   notes?: string
 ): Promise<Delivery> {
-  if (!orderId || !partnerId) {
-    throw new Error('Order ID and delivery partner are required.');
+  if (!isValidOrderId(orderId) || !isValidOrderId(partnerId)) {
+    throw new Error('Valid Order ID and delivery partner are required.');
   }
 
   const { error } = await supabase.rpc('assign_rider', {
     p_order_id: orderId,
     p_partner_id: partnerId,
-    p_estimated_minutes: Math.max(1, Math.round(Number(estimatedMinutes) || 30)),
-    p_notes: notes?.trim() || null,
+    p_estimated_minutes: Math.min(1440, Math.max(1, Math.round(Number(estimatedMinutes) || 30))),
+    p_notes: notes ? stripControlChars(notes, 300) || null : null,
   });
 
   if (error) {

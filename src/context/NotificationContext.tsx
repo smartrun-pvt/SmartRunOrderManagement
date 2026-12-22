@@ -14,6 +14,7 @@ import { LocalNotifications } from '@capacitor/local-notifications';
 import { PushNotifications } from '@capacitor/push-notifications';
 import { useAuth } from './AuthContext';
 import { getRegisteredPushToken, setRegisteredPushToken } from '../utils/pushTokenStore';
+import { buildSafeOrderPath, isValidOrderId, safeJsonParseObject, stripControlChars } from '../utils/securityHelpers';
 
 const LEGACY_ORDER_ALERT_CHANNEL_ID = 'smartrun_order_alerts';
 const ORDER_ALERT_CHANNEL_ID = 'smartrun_order_alerts_v2';
@@ -52,6 +53,26 @@ const DEFAULT_SETTINGS: NotificationSettings = {
 };
 
 const STORAGE_KEY = 'giriraj_admin_notification_settings_v2';
+const VALID_SOUND_TYPES = new Set<SoundType>(SOUND_OPTIONS.map((opt) => opt.id));
+
+function parseStoredNotificationSettings(raw: string | null): NotificationSettings {
+  const parsed = safeJsonParseObject(raw);
+  const rawSoundType = typeof parsed.soundType === 'string' ? (parsed.soundType as SoundType) : 'service_bell';
+  const soundType: SoundType =
+    rawSoundType !== 'melody' && VALID_SOUND_TYPES.has(rawSoundType) ? rawSoundType : 'service_bell';
+  const rawVolume = Number(parsed.volume);
+  const volume = Number.isFinite(rawVolume) ? Math.min(1.0, Math.max(0.1, rawVolume)) : DEFAULT_SETTINGS.volume;
+  return {
+    soundEnabled: typeof parsed.soundEnabled === 'boolean' ? parsed.soundEnabled : DEFAULT_SETTINGS.soundEnabled,
+    soundType,
+    volume,
+    repeatUntilDismissed: true,
+    desktopNotifications:
+      typeof parsed.desktopNotifications === 'boolean'
+        ? parsed.desktopNotifications
+        : DEFAULT_SETTINGS.desktopNotifications,
+  };
+}
 
 interface NotificationContextType {
   settings: NotificationSettings;
@@ -82,14 +103,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     try {
       const saved = localStorage.getItem(STORAGE_KEY) || localStorage.getItem('giriraj_admin_notification_settings_v1');
       if (saved) {
-        const parsed = JSON.parse(saved);
-        return {
-          ...DEFAULT_SETTINGS,
-          ...parsed,
-          soundEnabled: parsed.soundEnabled ?? true,
-          soundType: parsed.soundType === 'melody' || !parsed.soundType ? 'service_bell' : parsed.soundType,
-          repeatUntilDismissed: true,
-        };
+        return parseStoredNotificationSettings(saved);
       }
     } catch (e) {
       console.warn('Failed to parse saved notification settings:', e);
@@ -144,13 +158,8 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
   // Setup Android high priority notification channel & request notification permission
   useEffect(() => {
     const initNotifications = async () => {
-      // 1. Always attempt AudioContext unlock on startup
-      try {
-        await unlockAudioContext();
-        setIsAudioUnlocked(true);
-      } catch (e) {
-        console.warn('Audio auto-unlock:', e);
-      }
+      // AudioContext is unlocked silently on the first user gesture by audioNotification.ts
+      // to avoid browser autoplay policy console warnings on initial page load.
 
       // 2. Android Capacitor Notification Channel & Permissions
       if (Capacitor.isNativePlatform()) {
@@ -206,7 +215,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
               await PushNotifications.addListener('pushNotificationReceived', (notification) => {
                 const data = notification.data || {};
                 const orderId = String(data.orderId || data.order_id || '').trim();
-                if (!orderId) return;
+                if (!isValidOrderId(orderId)) return;
                 // Deduplicate against Supabase Realtime / polling
                 if (knownOrderIdsRef.current.has(orderId)) return;
                 knownOrderIdsRef.current.add(orderId);
@@ -215,9 +224,9 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
                   void handler({
                     id: orderId,
                     status: 'pending',
-                    recipient_name: data.customer_name || notification.title || 'New Order',
-                    total_amount: data.amount ? parseFloat(data.amount) : 0,
-                    city: data.city || '',
+                    recipient_name: stripControlChars(data.customer_name || notification.title || 'New Order', 100),
+                    total_amount: Number.isFinite(parseFloat(data.amount)) ? Math.max(0, parseFloat(data.amount)) : 0,
+                    city: stripControlChars(data.city || '', 60),
                     placed_at: new Date().toISOString(),
                   } as Order);
                 }
@@ -227,14 +236,14 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
                 const data = notification.notification.data || {};
                 const orderId = String(data.orderId || data.order_id || '').trim();
                 if (orderId && typeof window !== 'undefined') {
-                  window.location.assign(`/orders/${encodeURIComponent(orderId)}`);
+                  window.location.assign(buildSafeOrderPath(orderId));
                 }
               });
 
               await LocalNotifications.addListener('localNotificationActionPerformed', (action) => {
                 const orderId = String(action.notification.extra?.orderId || '').trim();
                 if (orderId && typeof window !== 'undefined') {
-                  window.location.assign(`/orders/${encodeURIComponent(orderId)}`);
+                  window.location.assign(buildSafeOrderPath(orderId));
                 }
               });
             }
@@ -299,19 +308,19 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
         return;
       }
 
-      const shortId = order.id ? `#${order.id.slice(0, 8).toUpperCase()}` : '';
+      const shortId = isValidOrderId(order.id) ? `#${order.id.slice(0, 8).toUpperCase()}` : '';
       const notifTitle = customTitle || `⚡ New Order Received ${shortId}`;
       const notifBody =
         customBody ||
-        `${order.recipient_name || 'Customer'} • ₹${order.total_amount || 0} • ${order.city || 'Express Delivery'}`;
-      const targetUrl = `/orders/${order.id}`;
+        `${stripControlChars(order.recipient_name || 'Customer', 80)} • ₹${Number(order.total_amount) || 0} • ${stripControlChars(order.city || 'Express Delivery', 60)}`;
+      const targetUrl = buildSafeOrderPath(order.id);
 
       const options: any = {
         body: notifBody,
         icon: '/icon-192.png',
         badge: '/icon-192.png',
         vibrate: [300, 150, 300, 150, 600],
-        tag: `smartrun-order-${order.id}`,
+        tag: isValidOrderId(order.id) ? `smartrun-order-${order.id}` : 'smartrun-order',
         renotify: true,
         requireInteraction: true,
         data: {
@@ -644,7 +653,9 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
 
           // Only trigger alert if initial load is done and order is pending
           if (isInitializedRef.current && isPendingStatus(newOrder.status)) {
-            console.log('[Notification] New order received in realtime:', newOrder.id);
+            if (import.meta.env.DEV) {
+              console.log('[Notification] New order received in realtime:', newOrder.id);
+            }
             triggerNewOrderAlert(newOrder);
           }
         }
@@ -672,7 +683,9 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
         }
       )
       .subscribe((status) => {
-        console.log('[Supabase Realtime] Channel status:', status);
+        if (import.meta.env.DEV) {
+          console.log('[Supabase Realtime] Channel status:', status);
+        }
         if (status === 'SUBSCRIBED') {
           setRealtimeStatus('connected');
           setLastSyncTime(new Date());

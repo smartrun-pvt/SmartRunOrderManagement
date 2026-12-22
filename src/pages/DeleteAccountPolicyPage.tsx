@@ -9,6 +9,7 @@ import {
   UserX,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { safeJsonParseArray } from '../utils/securityHelpers';
 
 const PRESET_REASONS = [
   'Resigning or changing operational role',
@@ -104,18 +105,17 @@ export const DeleteAccountPolicyPage: React.FC = () => {
     const finalReason = reason === 'Other' ? otherReason.trim() : reason;
 
     try {
-      const requests = JSON.parse(
-        localStorage.getItem('smartrun_account_deletion_requests') || '[]'
+      const existing = safeJsonParseArray(
+        localStorage.getItem('smartrun_account_deletion_requests'),
+        9
       );
-      if (Array.isArray(requests)) {
-        requests.push({
-          email: (user?.email || '').trim().toLowerCase(),
-          reason: finalReason,
-          requestedAt: new Date().toISOString(),
-          status: 'pending_purge',
-        });
-        localStorage.setItem('smartrun_account_deletion_requests', JSON.stringify(requests));
-      }
+      existing.push({
+        email: (user?.email || '').trim().toLowerCase().slice(0, 254),
+        reason: finalReason.slice(0, 240),
+        requestedAt: new Date().toISOString(),
+        status: 'pending_purge',
+      });
+      localStorage.setItem('smartrun_account_deletion_requests', JSON.stringify(existing));
     } catch {
       // Ignore storage errors and proceed safely
     }

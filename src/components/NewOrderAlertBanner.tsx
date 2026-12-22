@@ -6,6 +6,7 @@ import { useToast } from '../context/ToastContext';
 import { updateOrderStatus, cancelOrderRPC } from '../services/orderService';
 import { formatCurrency, formatShortId } from '../utils/formatters';
 import { formatErrorMessage } from '../utils/orderHelpers';
+import { buildSafeOrderPath } from '../utils/securityHelpers';
 import {
   BellRing,
   VolumeX,
@@ -31,7 +32,7 @@ export const NewOrderAlertBanner: React.FC = () => {
   const handleOpenOrder = () => {
     const orderId = activeAlert.id;
     dismissAlert();
-    navigate(`/orders/${orderId}`);
+    navigate(buildSafeOrderPath(orderId));
   };
 
   const handleQuickAccept = async () => {

@@ -7,6 +7,7 @@ import { AdminCheck, AdminRole } from '../types';
 import { checkAdminMembership } from '../utils/adminAuth';
 import { clearAdminLocalStorage, isPrivilegedRole } from '../utils/orderHelpers';
 import { getRegisteredPushToken, setRegisteredPushToken } from '../utils/pushTokenStore';
+import { isValidOAuthCallbackUrl, resolveSafeAuthRedirectUrl } from '../utils/securityHelpers';
 
 const ALLOWED_GOOGLE_AUTH_ORIGIN = 'https://order.smartrun.in';
 const NATIVE_OAUTH_REDIRECT_URL = 'com.smartrun.hub://login-callback';
@@ -246,7 +247,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     let removeListener: (() => Promise<void>) | null = null;
 
     const processOAuthDeepLink = async (rawUrl: string) => {
-      if (!rawUrl || !rawUrl.startsWith(NATIVE_OAUTH_REDIRECT_URL)) return;
+      if (!isValidOAuthCallbackUrl(rawUrl, 'com.smartrun.hub', 'login-callback')) return;
       if (handledOAuthUrlRef.current === rawUrl) return;
       handledOAuthUrlRef.current = rawUrl;
 
@@ -527,7 +528,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const sendMagicLink = async (emailInput: string) => {
     try {
-      const redirectUrl = typeof window !== 'undefined' ? `${window.location.origin}/` : undefined;
+      const redirectUrl =
+        typeof window !== 'undefined'
+          ? resolveSafeAuthRedirectUrl(window.location.origin, ALLOWED_GOOGLE_AUTH_ORIGIN, '/')
+          : undefined;
       const { error } = await supabase.auth.signInWithOtp({
         email: emailInput.trim(),
         options: {

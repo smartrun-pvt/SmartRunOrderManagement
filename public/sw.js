@@ -1,4 +1,26 @@
-const CACHE_NAME = 'giriraj-admin-v3';
+const CACHE_NAME = 'smartrun-admin-v4';
+const SAFE_ORDER_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
+function toSafeOrderPath(rawOrderId) {
+  if (typeof rawOrderId !== 'string') return '/orders';
+  const trimmed = rawOrderId.trim();
+  return SAFE_ORDER_ID_RE.test(trimmed) ? `/orders/${trimmed}` : '/orders';
+}
+
+function toSafeSameOriginPath(rawUrl) {
+  if (typeof rawUrl !== 'string') return '/orders';
+  const trimmed = rawUrl.trim();
+  if (!trimmed.startsWith('/') || trimmed.startsWith('//') || trimmed.includes('\\')) {
+    return '/orders';
+  }
+  try {
+    const resolved = new URL(trimmed, self.location.origin);
+    if (resolved.origin !== self.location.origin) return '/orders';
+    return `${resolved.pathname}${resolved.search}${resolved.hash}`;
+  } catch {
+    return '/orders';
+  }
+}
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
@@ -30,9 +52,16 @@ self.addEventListener('push', (event) => {
   if (event.data) {
     try {
       const parsed = event.data.json();
-      data = { ...data, ...parsed };
-    } catch (e) {
-      data.body = event.data.text() || data.body;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        if (typeof parsed.title === 'string') data.title = parsed.title.slice(0, 120);
+        if (typeof parsed.body === 'string') data.body = parsed.body.slice(0, 240);
+        if (typeof parsed.orderId === 'string') data.orderId = parsed.orderId;
+      }
+    } catch {
+      const text = event.data.text();
+      if (typeof text === 'string' && text.trim()) {
+        data.body = text.trim().slice(0, 240);
+      }
     }
   }
 
@@ -42,7 +71,7 @@ self.addEventListener('push', (event) => {
     badge: '/icon-192.png',
     vibrate: [300, 150, 300, 150, 600],
     data: {
-      url: data.orderId ? `/orders/${data.orderId}` : '/orders',
+      url: toSafeOrderPath(data.orderId),
     },
     requireInteraction: true,
     tag: 'smartrun-new-order',
@@ -57,7 +86,7 @@ self.addEventListener('push', (event) => {
 // Focus or open app when user taps the notification
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const targetUrl = (event.notification.data && event.notification.data.url) || '/orders';
+  const targetUrl = toSafeSameOriginPath(event.notification.data && event.notification.data.url);
 
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windowClients) => {

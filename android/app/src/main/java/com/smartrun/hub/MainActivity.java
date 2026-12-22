@@ -94,15 +94,41 @@ public class MainActivity extends BridgeActivity {
         }
     };
 
+    private boolean isTrustedWebViewOrigin() {
+        try {
+            if (this.bridge == null || this.bridge.getWebView() == null) {
+                return false;
+            }
+            String currentUrl = this.bridge.getWebView().getUrl();
+            if (currentUrl == null || currentUrl.isEmpty()) {
+                return false;
+            }
+            Uri uri = Uri.parse(currentUrl);
+            String scheme = uri.getScheme();
+            String host = uri.getHost();
+            if (scheme == null || host == null) {
+                return false;
+            }
+            return "https".equalsIgnoreCase(scheme)
+                && ("localhost".equalsIgnoreCase(host) || "order.smartrun.in".equalsIgnoreCase(host));
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
     private final class AppUpdateJsBridge {
         @JavascriptInterface
         public void startUpdate() {
-            runOnUiThread(() -> startFlexibleUpdate());
+            runOnUiThread(() -> {
+                if (!isTrustedWebViewOrigin()) return;
+                startFlexibleUpdate();
+            });
         }
 
         @JavascriptInterface
         public void completeUpdate() {
             runOnUiThread(() -> {
+                if (!isTrustedWebViewOrigin()) return;
                 try {
                     if (appUpdateManager != null) {
                         dispatchUpdateEvent("smartrun-play-update-installing", "{}");
@@ -116,6 +142,7 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public void openPlayStore() {
             runOnUiThread(() -> {
+                if (!isTrustedWebViewOrigin()) return;
                 try {
                     Intent marketIntent = new Intent(
                         Intent.ACTION_VIEW,
@@ -145,12 +172,18 @@ public class MainActivity extends BridgeActivity {
 
         @JavascriptInterface
         public void signIn(final String hashedNonce) {
-            runOnUiThread(() -> startNativeGoogleSignIn(hashedNonce));
+            runOnUiThread(() -> {
+                if (!isTrustedWebViewOrigin()) return;
+                startNativeGoogleSignIn(hashedNonce);
+            });
         }
 
         @JavascriptInterface
         public void signOut() {
-            runOnUiThread(() -> clearNativeGoogleCredentialState());
+            runOnUiThread(() -> {
+                if (!isTrustedWebViewOrigin()) return;
+                clearNativeGoogleCredentialState();
+            });
         }
     }
 
@@ -299,7 +332,11 @@ public class MainActivity extends BridgeActivity {
                 payload.put("idToken", idToken);
             }
             if (error != null) {
-                payload.put("error", error);
+                String safeError = error.replaceAll("[\\u0000-\\u001F\\u007F]+", " ").trim();
+                if (safeError.length() > 200) {
+                    safeError = safeError.substring(0, 200);
+                }
+                payload.put("error", safeError);
             }
             dispatchUpdateEvent("smartrun-google-auth-result", payload.toString());
         } catch (JSONException ignored) {
@@ -330,6 +367,10 @@ public class MainActivity extends BridgeActivity {
                 webView.setBackgroundColor(Color.parseColor("#0B3423"));
                 WebSettings settings = webView.getSettings();
                 settings.setMediaPlaybackRequiresUserGesture(false);
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                    settings.setAllowFileAccessFromFileURLs(false);
+                    settings.setAllowUniversalAccessFromFileURLs(false);
+                }
                 webView.addJavascriptInterface(new AppUpdateJsBridge(), "SmartRunAppUpdate");
                 webView.addJavascriptInterface(new GoogleAuthJsBridge(), "SmartRunGoogleAuth");
             }
@@ -398,12 +439,18 @@ public class MainActivity extends BridgeActivity {
     }
 
     private void dispatchUpdateEvent(final String eventName, final String jsonDetail) {
+        if (eventName == null || !eventName.matches("[a-z0-9-]+")) {
+            return;
+        }
+        final String safeDetail = (jsonDetail != null ? jsonDetail : "{}")
+            .replace("\u2028", "\\u2028")
+            .replace("\u2029", "\\u2029");
         try {
             if (this.bridge != null && this.bridge.getWebView() != null) {
                 this.bridge.getWebView().post(() -> {
                     try {
                         String js =
-                            "window.dispatchEvent(new CustomEvent('" + eventName + "', { detail: " + jsonDetail + " }));";
+                            "window.dispatchEvent(new CustomEvent('" + eventName + "', { detail: " + safeDetail + " }));";
                         bridge.getWebView().evaluateJavascript(js, null);
                     } catch (Exception ignored) {
                     }
@@ -484,14 +531,16 @@ public class MainActivity extends BridgeActivity {
         if (rootView == null) return;
 
         ViewCompat.setOnApplyWindowInsetsListener(rootView, (view, windowInsets) -> {
-            Insets insets = windowInsets.getInsets(
+            Insets systemInsets = windowInsets.getInsets(
                 WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
             );
+            Insets imeInsets = windowInsets.getInsets(WindowInsetsCompat.Type.ime());
+            int bottomInset = Math.max(systemInsets.bottom, imeInsets.bottom);
 
-            view.setPadding(insets.left, 0, insets.right, insets.bottom);
+            view.setPadding(systemInsets.left, 0, systemInsets.right, bottomInset);
 
             float density = getResources().getDisplayMetrics().density;
-            int topInsetDp = density > 0 ? Math.round(insets.top / density) : 0;
+            int topInsetDp = density > 0 ? Math.round(systemInsets.top / density) : 0;
             lastTopInsetDp = topInsetDp;
             pushStatusBarInsetToWebView(topInsetDp);
 

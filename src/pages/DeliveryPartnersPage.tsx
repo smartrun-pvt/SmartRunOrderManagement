@@ -21,6 +21,7 @@ import {
 } from '../services/deliveryService';
 import { useToast } from '../context/ToastContext';
 import { formatErrorMessage } from '../utils/orderHelpers';
+import { sanitizePhone } from '../utils/securityHelpers';
 
 export const DeliveryPartnersPage: React.FC = () => {
   const { showToast } = useToast();
@@ -39,6 +40,7 @@ export const DeliveryPartnersPage: React.FC = () => {
   const [vehicleNumber, setVehicleNumber] = useState('');
   const [isActive, setIsActive] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [togglingId, setTogglingId] = useState<string | null>(null);
 
   const loadData = async () => {
     setIsLoading(true);
@@ -121,6 +123,8 @@ export const DeliveryPartnersPage: React.FC = () => {
   };
 
   const handleToggleStatus = async (partner: DeliveryPartner) => {
+    if (togglingId === partner.id) return;
+    setTogglingId(partner.id);
     try {
       const updated = await togglePartnerActiveStatus(partner.id, !partner.is_active);
       setPartners((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
@@ -130,6 +134,8 @@ export const DeliveryPartnersPage: React.FC = () => {
       );
     } catch (err) {
       showToast(formatErrorMessage(err, 'Failed to update partner status'), 'error');
+    } finally {
+      setTogglingId((curr) => (curr === partner.id ? null : curr));
     }
   };
 
@@ -265,8 +271,9 @@ export const DeliveryPartnersPage: React.FC = () => {
 
                   <button
                     type="button"
+                    disabled={togglingId === partner.id}
                     onClick={() => handleToggleStatus(partner)}
-                    className={`text-xs font-semibold px-2.5 py-1 rounded-full border transition cursor-pointer ${
+                    className={`text-xs font-semibold px-2.5 py-1 rounded-full border transition cursor-pointer disabled:opacity-50 ${
                       partner.is_active
                         ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-rose-50 hover:text-rose-800 hover:border-rose-200'
                         : 'bg-slate-100 text-slate-500 border-slate-200 hover:bg-emerald-50 hover:text-emerald-800'
@@ -280,12 +287,16 @@ export const DeliveryPartnersPage: React.FC = () => {
                 <div className="py-3 space-y-2 text-xs">
                   <div className="flex items-center justify-between">
                     <span className="text-slate-500">Phone Number:</span>
-                    <a
-                      href={`tel:${partner.phone}`}
-                      className="font-mono-code font-semibold text-cyan-700 hover:underline flex items-center gap-1"
-                    >
-                      <Phone className="w-3 h-3" /> {partner.phone}
-                    </a>
+                    {sanitizePhone(partner.phone) ? (
+                      <a
+                        href={`tel:${sanitizePhone(partner.phone)}`}
+                        className="font-mono-code font-semibold text-cyan-700 hover:underline flex items-center gap-1"
+                      >
+                        <Phone className="w-3 h-3" /> {partner.phone}
+                      </a>
+                    ) : (
+                      <span className="font-mono-code text-slate-500">{partner.phone || '—'}</span>
+                    )}
                   </div>
 
                   <div className="flex items-center justify-between">
@@ -388,6 +399,7 @@ export const DeliveryPartnersPage: React.FC = () => {
                 <input
                   type="text"
                   required
+                  maxLength={100}
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder="e.g. Ramesh Kumar"
@@ -402,6 +414,7 @@ export const DeliveryPartnersPage: React.FC = () => {
                 <input
                   type="tel"
                   required
+                  maxLength={24}
                   value={phone}
                   onChange={(e) => setPhone(e.target.value)}
                   placeholder="+91 98765 43210"
@@ -429,6 +442,7 @@ export const DeliveryPartnersPage: React.FC = () => {
                   <label className="block text-xs font-medium text-slate-700 mb-1">Vehicle Plate / ID</label>
                   <input
                     type="text"
+                    maxLength={32}
                     value={vehicleNumber}
                     onChange={(e) => setVehicleNumber(e.target.value)}
                     placeholder="DL 01 AB 1234"

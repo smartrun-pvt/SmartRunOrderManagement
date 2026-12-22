@@ -1,6 +1,7 @@
 import { supabase } from '../lib/supabaseClient';
 import { withSkewRetry } from '../utils/supabaseHelper';
 import { formatErrorMessage, sanitizeSearchTerm } from '../utils/orderHelpers';
+import { clampInteger } from '../utils/securityHelpers';
 import { Product } from '../types';
 
 /**
@@ -29,12 +30,17 @@ export async function fetchProductsList(
     );
   }
 
-  if (category !== 'all') {
-    query = query.eq('category', category);
+  if (category && category !== 'all') {
+    const safeCategory = sanitizeSearchTerm(category).slice(0, 64);
+    if (safeCategory) {
+      query = query.eq('category', safeCategory);
+    }
   }
 
-  const from = (page - 1) * pageSize;
-  const to = from + pageSize - 1;
+  const safePage = clampInteger(page, 1, 10000, 1);
+  const safePageSize = clampInteger(pageSize, 1, 100, 25);
+  const from = (safePage - 1) * safePageSize;
+  const to = from + safePageSize - 1;
   query = query.range(from, to).order('stock_quantity', { ascending: true });
 
   const { data, count, error } = await withSkewRetry(() => query, 3, 600);

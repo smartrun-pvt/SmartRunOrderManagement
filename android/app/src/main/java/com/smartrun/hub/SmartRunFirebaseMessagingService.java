@@ -169,14 +169,27 @@ public class SmartRunFirebaseMessagingService extends FirebaseMessagingService {
             }
         }
 
-        Intent intent = new Intent(this, MainActivity.class);
-        intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        if (orderId != null && !orderId.trim().isEmpty()) {
-            intent.putExtra("orderId", orderId.trim());
+        String safeTitle = (title != null ? title : "New Order Received!").replaceAll("[\\u0000-\\u001F\\u007F]+", " ").trim();
+        String safeBody = (body != null ? body : "An incoming order is waiting for fulfillment.").replaceAll("[\\u0000-\\u001F\\u007F]+", " ").trim();
+        if (safeTitle.length() > 120) safeTitle = safeTitle.substring(0, 120);
+        if (safeBody.length() > 240) safeBody = safeBody.substring(0, 240);
+
+        String validOrderId = null;
+        if (orderId != null) {
+            String trimmedOrderId = orderId.trim();
+            if (trimmedOrderId.matches("[A-Za-z0-9_-]{1,64}")) {
+                validOrderId = trimmedOrderId;
+            }
         }
 
-        int notificationId = (orderId != null && !orderId.trim().isEmpty())
-                ? Math.abs(orderId.trim().hashCode())
+        Intent intent = new Intent(this, MainActivity.class);
+        intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        if (validOrderId != null) {
+            intent.putExtra("orderId", validOrderId);
+        }
+
+        int notificationId = (validOrderId != null)
+                ? Math.abs(validOrderId.hashCode())
                 : (int) (System.currentTimeMillis() % 100000);
 
         int flags = PendingIntent.FLAG_UPDATE_CURRENT
@@ -185,9 +198,9 @@ public class SmartRunFirebaseMessagingService extends FirebaseMessagingService {
 
         NotificationCompat.Builder notificationBuilder = new NotificationCompat.Builder(this, CHANNEL_ID)
                 .setSmallIcon(R.mipmap.ic_launcher)
-                .setContentTitle(title)
-                .setContentText(body)
-                .setStyle(new NotificationCompat.BigTextStyle().bigText(body))
+                .setContentTitle(safeTitle)
+                .setContentText(safeBody)
+                .setStyle(new NotificationCompat.BigTextStyle().bigText(safeBody))
                 .setAutoCancel(true)
                 .setSound(soundUri)
                 .setPriority(NotificationCompat.PRIORITY_MAX)

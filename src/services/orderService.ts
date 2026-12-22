@@ -5,8 +5,10 @@ import {
   formatErrorMessage,
   isActiveOrderStatus,
   isBrowserOffline,
+  sanitizeSearchTerm,
   TERMINAL_ORDER_STATUSES,
 } from '../utils/orderHelpers';
+import { clampInteger, isValidOrderId, parseSafeDate } from '../utils/securityHelpers';
 import { Order, OrderItem, OrderFilters, OrderStatus } from '../types';
 import { fetchAllAssignedDeliveries, fetchDeliveryByOrderId } from './deliveryService';
 
@@ -54,7 +56,15 @@ function readOfflineSnapshot(): Order[] {
     const raw = window.localStorage.getItem(OFFLINE_ORDERS_SNAPSHOT_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as Order[]) : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is Order =>
+        Boolean(item) &&
+        typeof item === 'object' &&
+        !Array.isArray(item) &&
+        typeof (item as Order).id === 'string' &&
+        isValidOrderId((item as Order).id)
+    );
   } catch {
     return [];
   }
@@ -161,7 +171,10 @@ export async function fetchOrdersList(
     }
 
     if (paymentMethod !== 'all') {
-      query = query.ilike('payment_method', `%${paymentMethod}%`);
+      const safePaymentMethod = sanitizeSearchTerm(paymentMethod).replace(/[_]/g, '');
+      if (safePaymentMethod) {
+        query = query.ilike('payment_method', `%${safePaymentMethod}%`);
+      }
     }
 
     const now = new Date();
@@ -175,9 +188,10 @@ export async function fetchOrdersList(
       const d = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000).toISOString();
       query = query.gte('placed_at', d);
     } else if (dateRange === 'custom') {
-      if (customStartDate) query = query.gte('placed_at', new Date(customStartDate).toISOString());
-      if (customEndDate) {
-        const endD = new Date(customEndDate);
+      const startD = parseSafeDate(customStartDate);
+      if (startD) query = query.gte('placed_at', startD.toISOString());
+      const endD = parseSafeDate(customEndDate);
+      if (endD) {
         endD.setHours(23, 59, 59, 999);
         query = query.lte('placed_at', endD.toISOString());
       }
@@ -215,8 +229,10 @@ export async function fetchOrdersList(
         break;
     }
 
-    const from = (page - 1) * pageSize;
-    const to = from + pageSize - 1;
+    const safePage = clampInteger(page, 1, 10000, 1);
+    const safePageSize = clampInteger(pageSize, 1, 1000, 25);
+    const from = (safePage - 1) * safePageSize;
+    const to = from + safePageSize - 1;
     query = query.range(from, to);
 
     const { data: ordersData, count, error } = await withSkewRetry(() => query, 3, 600);
@@ -334,7 +350,7 @@ function filterCachedOrdersOffline(
 export async function fetchOrderByIdWithMeta(
   orderId: string
 ): Promise<{ order: Order; fromCache: boolean }> {
-  if (!orderId) {
+  if (!isValidOrderId(orderId)) {
     throw new Error('Order not found');
   }
 
@@ -415,8 +431,8 @@ export async function updateOrderStatus(
   newStatus: OrderStatus,
   options?: { currentStatus?: OrderStatus }
 ): Promise<Order> {
-  if (!orderId) {
-    throw new Error('Order ID is required.');
+  if (!isValidOrderId(orderId)) {
+    throw new Error('Order ID is invalid.');
   }
 
   const allowedRpcStatuses: readonly OrderStatus[] = ['packing', 'packed', 'shipped', 'delivered'];
@@ -477,11 +493,11 @@ export async function updateOrderStatus(
  * The RPC handles restocking and refund status atomically.
  */
 export async function cancelOrderRPC(orderId: string, reason: string): Promise<Order> {
-  if (!orderId) {
-    throw new Error('Order ID is required.');
+  if (!isValidOrderId(orderId)) {
+    throw new Error('Order ID is invalid.');
   }
 
-  const cleanReason = (reason || '').trim() || 'Cancelled by admin';
+  const cleanReason = (reason || '').trim().slice(0, 300) || 'Cancelled by admin';
   const { error } = await supabase.rpc('cancel_order', {
     p_order_id: orderId,
     p_reason: cleanReason,
@@ -506,8 +522,8 @@ export async function cancelOrderRPC(orderId: string, reason: string): Promise<O
  * Marks a refund completed exclusively via `mark_refund_completed(p_order_id)` RPC.
  */
 export async function markRefundCompletedRPC(orderId: string): Promise<Order> {
-  if (!orderId) {
-    throw new Error('Order ID is required.');
+  if (!isValidOrderId(orderId)) {
+    throw new Error('Order ID is invalid.');
   }
 
   const { error } = await supabase.rpc('mark_refund_completed', {
