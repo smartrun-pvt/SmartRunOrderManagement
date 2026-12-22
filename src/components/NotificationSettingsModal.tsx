@@ -14,8 +14,8 @@ import {
   Sparkles,
   Sliders,
   Monitor,
-  AlertCircle,
   HelpCircle,
+  ShieldAlert,
 } from 'lucide-react';
 
 export const NotificationSettingsModal: React.FC = () => {
@@ -30,7 +30,9 @@ export const NotificationSettingsModal: React.FC = () => {
     requestDesktopPermission,
     desktopPermissionState,
     enableAudioOnGesture,
-    isAudioUnlocked,
+    dndOverrideStatus,
+    openDndSettings,
+    openAlertChannelSettings,
   } = useNotifications();
 
   if (!isSettingsOpen) return null;
@@ -277,6 +279,69 @@ export const NotificationSettingsModal: React.FC = () => {
                 />
                 <div className="w-11 h-6 bg-slate-300 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-amber-500"></div>
               </label>
+            </div>
+
+            {/* Override DND & Volume Down */}
+            <div className="p-3 rounded-xl bg-white border border-slate-200 hover:border-slate-300 transition space-y-2.5">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="p-2 rounded-lg bg-slate-100 text-slate-700 shrink-0">
+                    <ShieldAlert className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold text-slate-900">
+                      Override DND &amp; Volume
+                    </div>
+                    <div className="text-xs text-slate-500">
+                      {dndOverrideStatus.isNativeSupported
+                        ? 'Play loud order alarms on Android even in Silent, DND, or low volume'
+                        : 'Full DND & hardware volume override requires the Android app'}
+                    </div>
+                  </div>
+                </div>
+                <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                  <input
+                    id="modal-toggle-override-dnd-volume"
+                    type="checkbox"
+                    checked={settings.overrideDndAndVolume}
+                    onChange={(e) =>
+                      updateSettings({ overrideDndAndVolume: e.target.checked })
+                    }
+                    className="sr-only peer"
+                  />
+                  <div className="w-11 h-6 bg-slate-300 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-amber-500"></div>
+                </label>
+              </div>
+
+              {dndOverrideStatus.isNativeSupported && (
+                <div className="flex flex-wrap items-center gap-2 pl-11">
+                  <span
+                    className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider whitespace-nowrap ${
+                      dndOverrideStatus.dndAccessGranted
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : 'bg-amber-100 text-amber-800'
+                    }`}
+                  >
+                    {dndOverrideStatus.dndAccessGranted ? 'DND Access Granted' : 'Permission Needed'}
+                  </span>
+                  {!dndOverrideStatus.dndAccessGranted && (
+                    <button
+                      type="button"
+                      onClick={openDndSettings}
+                      className="px-2.5 py-1 text-xs font-semibold bg-slate-900 text-white rounded-lg hover:bg-slate-800 transition cursor-pointer whitespace-nowrap"
+                    >
+                      Allow DND Access
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={openAlertChannelSettings}
+                    className="px-2.5 py-1 text-xs font-semibold bg-slate-100 text-slate-700 border border-slate-200 rounded-lg hover:bg-slate-200 transition cursor-pointer whitespace-nowrap"
+                  >
+                    Alert Channel
+                  </button>
+                </div>
+              )}
             </div>
           </div>
 

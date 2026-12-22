@@ -11,6 +11,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.CancellationSignal;
+import android.provider.Settings;
 import android.view.View;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebSettings;
@@ -184,6 +185,118 @@ public class MainActivity extends BridgeActivity {
                 if (!isTrustedWebViewOrigin()) return;
                 clearNativeGoogleCredentialState();
             });
+        }
+    }
+
+    private final class AlertJsBridge {
+        @JavascriptInterface
+        public String getStatus() {
+            JSONObject obj = new JSONObject();
+            try {
+                obj.put("isSupported", true);
+                obj.put("dndAccessGranted", OrderAlertAudioPlayer.isDndAccessGranted(MainActivity.this));
+                obj.put("overrideEnabled", OrderAlertAudioPlayer.isOverrideEnabled(MainActivity.this));
+                obj.put("alarmVolumePercent", OrderAlertAudioPlayer.getAlarmVolumePercent(MainActivity.this));
+            } catch (JSONException ignored) {
+            }
+            return obj.toString();
+        }
+
+        @JavascriptInterface
+        public void setOverrideEnabled(final boolean enabled) {
+            runOnUiThread(() -> {
+                if (!isTrustedWebViewOrigin()) return;
+                OrderAlertAudioPlayer.setOverrideEnabled(MainActivity.this, enabled);
+                dispatchAlertStatusChanged();
+            });
+        }
+
+        @JavascriptInterface
+        public void openDndSettings() {
+            runOnUiThread(() -> {
+                if (!isTrustedWebViewOrigin()) return;
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        Intent intent = new Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS);
+                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        startActivity(intent);
+                        return;
+                    }
+                } catch (Exception ignored) {
+                }
+                openAppNotificationSettingsFallback();
+            });
+        }
+
+        @JavascriptInterface
+        public void openChannelSettings() {
+            runOnUiThread(() -> {
+                if (!isTrustedWebViewOrigin()) return;
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        Intent intent = new Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS);
+                        intent.putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName());
+                        intent.putExtra(Settings.EXTRA_CHANNEL_ID, HIGH_PRIORITY_CHANNEL_ID);
+                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        startActivity(intent);
+                        return;
+                    }
+                } catch (Exception ignored) {
+                }
+                openAppNotificationSettingsFallback();
+            });
+        }
+
+        @JavascriptInterface
+        public void startAlarm(final boolean forceMaxVolume, final float volume) {
+            runOnUiThread(() -> {
+                if (!isTrustedWebViewOrigin()) return;
+                OrderAlertAudioPlayer.startAlarm(MainActivity.this, forceMaxVolume, volume);
+            });
+        }
+
+        @JavascriptInterface
+        public void playTestAlarm(final boolean forceMaxVolume, final float volume) {
+            runOnUiThread(() -> {
+                if (!isTrustedWebViewOrigin()) return;
+                OrderAlertAudioPlayer.playTestAlarm(MainActivity.this, forceMaxVolume, volume);
+            });
+        }
+
+        @JavascriptInterface
+        public void stopAlarm() {
+            runOnUiThread(() -> {
+                if (!isTrustedWebViewOrigin()) return;
+                OrderAlertAudioPlayer.stopAlarm();
+            });
+        }
+    }
+
+    private void openAppNotificationSettingsFallback() {
+        try {
+            Intent intent = new Intent();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                intent.setAction(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+                intent.putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName());
+            } else {
+                intent.setAction(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                intent.setData(Uri.parse("package:" + getPackageName()));
+            }
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void dispatchAlertStatusChanged() {
+        try {
+            JSONObject obj = new JSONObject();
+            obj.put("isSupported", true);
+            obj.put("dndAccessGranted", OrderAlertAudioPlayer.isDndAccessGranted(this));
+            obj.put("overrideEnabled", OrderAlertAudioPlayer.isOverrideEnabled(this));
+            obj.put("alarmVolumePercent", OrderAlertAudioPlayer.getAlarmVolumePercent(this));
+            dispatchUpdateEvent("smartrun-alert-status-changed", obj.toString());
+        } catch (JSONException ignored) {
         }
     }
 
@@ -373,6 +486,7 @@ public class MainActivity extends BridgeActivity {
                 }
                 webView.addJavascriptInterface(new AppUpdateJsBridge(), "SmartRunAppUpdate");
                 webView.addJavascriptInterface(new GoogleAuthJsBridge(), "SmartRunGoogleAuth");
+                webView.addJavascriptInterface(new AlertJsBridge(), "SmartRunAlerts");
             }
         } catch (Exception e) {
             e.printStackTrace();
@@ -478,11 +592,35 @@ public class MainActivity extends BridgeActivity {
         final String safeOrderId = rawOrderId.trim();
         if (!safeOrderId.matches("[A-Za-z0-9_-]{1,64}")) return;
 
+        final String rawAction = intent.getStringExtra("orderAction");
+        final boolean isAcceptAction = "accept".equalsIgnoreCase(rawAction != null ? rawAction.trim() : "");
+        final int notificationId = intent.getIntExtra("notificationId", -1);
+
+        // Immediately silence ringing alarm and clear matching system notification
+        OrderAlertAudioPlayer.stopAlarm();
+        if (notificationId >= 0) {
+            try {
+                NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+                if (nm != null) {
+                    nm.cancel(notificationId);
+                }
+            } catch (Exception ignored) {
+            }
+        }
+
+        // Consume extras so rotation or resume never replays the action
+        intent.removeExtra("orderId");
+        intent.removeExtra("order_id");
+        intent.removeExtra("orderAction");
+        intent.removeExtra("notificationId");
+
+        final String targetPath = "/orders/" + safeOrderId + (isAcceptAction ? "?action=accept" : "");
+
         try {
             if (this.bridge != null && this.bridge.getWebView() != null) {
                 this.bridge.getWebView().postDelayed(() -> {
                     try {
-                        String js = "window.location.assign('/orders/" + safeOrderId + "');";
+                        String js = "window.location.assign('" + targetPath + "');";
                         bridge.getWebView().evaluateJavascript(js, null);
                     } catch (Exception ignored) {
                     }
@@ -498,6 +636,7 @@ public class MainActivity extends BridgeActivity {
         if (lastTopInsetDp > 0) {
             pushStatusBarInsetToWebView(lastTopInsetDp);
         }
+        dispatchAlertStatusChanged();
         // Re-check if a flexible update finished downloading while app was in background
         try {
             if (appUpdateManager != null) {
@@ -514,6 +653,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onDestroy() {
         try {
+            OrderAlertAudioPlayer.stopAlarm();
             if (googleAuthCancelSignal != null && !googleAuthCancelSignal.isCanceled()) {
                 googleAuthCancelSignal.cancel();
                 googleAuthCancelSignal = null;

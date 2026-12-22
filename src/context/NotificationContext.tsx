@@ -18,6 +18,74 @@ import { buildSafeOrderPath, isValidOrderId, safeJsonParseObject, stripControlCh
 
 const LEGACY_ORDER_ALERT_CHANNEL_ID = 'smartrun_order_alerts';
 const ORDER_ALERT_CHANNEL_ID = 'smartrun_order_alerts_v2';
+const ORDER_NOTIFICATION_ACTION_TYPE_ID = 'SMARTRUN_ORDER_ACTIONS';
+
+interface SmartRunAlertsBridge {
+  getStatus?: () => string;
+  setOverrideEnabled?: (enabled: boolean) => void;
+  openDndSettings?: () => void;
+  openChannelSettings?: () => void;
+  startAlarm?: (forceMaxVolume: boolean, volume: number) => void;
+  playTestAlarm?: (forceMaxVolume: boolean, volume: number) => void;
+  stopAlarm?: () => void;
+}
+
+export interface DndOverrideStatus {
+  isNativeSupported: boolean;
+  dndAccessGranted: boolean;
+  overrideEnabled: boolean;
+  alarmVolumePercent: number;
+}
+
+function getSmartRunAlertsBridge(): SmartRunAlertsBridge | null {
+  if (typeof window === 'undefined') return null;
+  const candidate = (window as unknown as { SmartRunAlerts?: SmartRunAlertsBridge }).SmartRunAlerts;
+  return candidate && typeof candidate === 'object' ? candidate : null;
+}
+
+function stopAllAlertAudio(): void {
+  stopSoundLoop();
+  try {
+    getSmartRunAlertsBridge()?.stopAlarm?.();
+  } catch (err) {
+    console.warn('[SmartRunAlerts] stopAlarm error:', err);
+  }
+}
+
+function parseNativeAlertStatus(raw: string | undefined | null, fallbackOverride: boolean): DndOverrideStatus {
+  const parsed = safeJsonParseObject(raw ?? null);
+  const rawPct = Number(parsed.alarmVolumePercent);
+  return {
+    isNativeSupported: Boolean(parsed.isSupported ?? true),
+    dndAccessGranted: Boolean(parsed.dndAccessGranted),
+    overrideEnabled:
+      typeof parsed.overrideEnabled === 'boolean' ? parsed.overrideEnabled : fallbackOverride,
+    alarmVolumePercent: Number.isFinite(rawPct) ? Math.min(100, Math.max(0, Math.round(rawPct))) : 100,
+  };
+}
+
+function readNativeAlertStatus(fallbackOverride: boolean): DndOverrideStatus {
+  const bridge = getSmartRunAlertsBridge();
+  if (!bridge || typeof bridge.getStatus !== 'function') {
+    return {
+      isNativeSupported: false,
+      dndAccessGranted: false,
+      overrideEnabled: fallbackOverride,
+      alarmVolumePercent: 100,
+    };
+  }
+  try {
+    return parseNativeAlertStatus(bridge.getStatus(), fallbackOverride);
+  } catch (err) {
+    console.warn('[SmartRunAlerts] getStatus error:', err);
+    return {
+      isNativeSupported: true,
+      dndAccessGranted: false,
+      overrideEnabled: fallbackOverride,
+      alarmVolumePercent: 100,
+    };
+  }
+}
 
 const PENDING_STATUS_VARIANTS = [
   'pending',
@@ -42,6 +110,7 @@ export interface NotificationSettings {
   volume: number; // 0.1 to 1.0
   repeatUntilDismissed: boolean;
   desktopNotifications: boolean;
+  overrideDndAndVolume: boolean;
 }
 
 const DEFAULT_SETTINGS: NotificationSettings = {
@@ -50,6 +119,7 @@ const DEFAULT_SETTINGS: NotificationSettings = {
   volume: 1.0,
   repeatUntilDismissed: true, // Continuous ring until accepted or cancelled
   desktopNotifications: true,
+  overrideDndAndVolume: true,
 };
 
 const STORAGE_KEY = 'giriraj_admin_notification_settings_v2';
@@ -71,6 +141,10 @@ function parseStoredNotificationSettings(raw: string | null): NotificationSettin
       typeof parsed.desktopNotifications === 'boolean'
         ? parsed.desktopNotifications
         : DEFAULT_SETTINGS.desktopNotifications,
+    overrideDndAndVolume:
+      typeof parsed.overrideDndAndVolume === 'boolean'
+        ? parsed.overrideDndAndVolume
+        : DEFAULT_SETTINGS.overrideDndAndVolume,
   };
 }
 
@@ -94,6 +168,10 @@ interface NotificationContextType {
   realtimeStatus: RealtimeConnectionState;
   lastSyncTime: Date | null;
   reconnectRealtime: () => void;
+  dndOverrideStatus: DndOverrideStatus;
+  refreshDndStatus: () => void;
+  openDndSettings: () => void;
+  openAlertChannelSettings: () => void;
 }
 
 const NotificationContext = createContext<NotificationContextType | undefined>(undefined);
@@ -127,6 +205,10 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     }
     return 'unsupported';
   });
+
+  const [dndOverrideStatus, setDndOverrideStatus] = useState<DndOverrideStatus>(() =>
+    readNativeAlertStatus(DEFAULT_SETTINGS.overrideDndAndVolume)
+  );
 
   const { user, isAdmin } = useAuth();
 
@@ -195,6 +277,23 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
             lightColor: '#F59E0B',
           });
 
+          // Register Accept / View Details action buttons for local notifications
+          try {
+            await LocalNotifications.registerActionTypes({
+              types: [
+                {
+                  id: ORDER_NOTIFICATION_ACTION_TYPE_ID,
+                  actions: [
+                    { id: 'accept', title: 'Accept', foreground: true },
+                    { id: 'view', title: 'View Details', foreground: true },
+                  ],
+                },
+              ],
+            });
+          } catch (actErr) {
+            console.warn('[LocalNotifications] registerActionTypes note:', actErr);
+          }
+
           // Register for Background Remote Push Notifications (Firebase Cloud Messaging)
           try {
             // CRITICAL: Attach ALL listeners BEFORE calling PushNotifications.register()
@@ -233,17 +332,31 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
               });
 
               await PushNotifications.addListener('pushNotificationActionPerformed', (notification) => {
+                stopAllAlertAudio();
                 const data = notification.notification.data || {};
                 const orderId = String(data.orderId || data.order_id || '').trim();
-                if (orderId && typeof window !== 'undefined') {
-                  window.location.assign(buildSafeOrderPath(orderId));
+                const isAccept = notification.actionId === 'accept';
+                if (isValidOrderId(orderId) && typeof window !== 'undefined') {
+                  const basePath = buildSafeOrderPath(orderId);
+                  window.location.assign(
+                    isAccept && basePath.startsWith('/orders/') && basePath.length > 8
+                      ? `${basePath}?action=accept`
+                      : basePath
+                  );
                 }
               });
 
               await LocalNotifications.addListener('localNotificationActionPerformed', (action) => {
+                stopAllAlertAudio();
                 const orderId = String(action.notification.extra?.orderId || '').trim();
-                if (orderId && typeof window !== 'undefined') {
-                  window.location.assign(buildSafeOrderPath(orderId));
+                const isAccept = action.actionId === 'accept';
+                if (isValidOrderId(orderId) && typeof window !== 'undefined') {
+                  const basePath = buildSafeOrderPath(orderId);
+                  window.location.assign(
+                    isAccept && basePath.startsWith('/orders/') && basePath.length > 8
+                      ? `${basePath}?action=accept`
+                      : basePath
+                  );
                 }
               });
             }
@@ -267,7 +380,63 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     initNotifications();
   }, [syncPushToken]);
 
+  const refreshDndStatus = useCallback(() => {
+    setDndOverrideStatus(readNativeAlertStatus(settings.overrideDndAndVolume));
+  }, [settings.overrideDndAndVolume]);
+
+  const openDndSettings = useCallback(() => {
+    try {
+      getSmartRunAlertsBridge()?.openDndSettings?.();
+    } catch (err) {
+      console.warn('[SmartRunAlerts] openDndSettings error:', err);
+    }
+  }, []);
+
+  const openAlertChannelSettings = useCallback(() => {
+    try {
+      getSmartRunAlertsBridge()?.openChannelSettings?.();
+    } catch (err) {
+      console.warn('[SmartRunAlerts] openChannelSettings error:', err);
+    }
+  }, []);
+
+  // Keep native DND/alarm status in sync when returning from Android Settings
+  useEffect(() => {
+    setDndOverrideStatus(readNativeAlertStatus(settings.overrideDndAndVolume));
+
+    const handleNativeStatusChanged = (e: Event) => {
+      const detail = (e as CustomEvent).detail;
+      if (typeof detail === 'string') {
+        setDndOverrideStatus(parseNativeAlertStatus(detail, settings.overrideDndAndVolume));
+      } else if (detail && typeof detail === 'object') {
+        setDndOverrideStatus(parseNativeAlertStatus(JSON.stringify(detail), settings.overrideDndAndVolume));
+      } else {
+        setDndOverrideStatus(readNativeAlertStatus(settings.overrideDndAndVolume));
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        setDndOverrideStatus(readNativeAlertStatus(settings.overrideDndAndVolume));
+      }
+    };
+
+    window.addEventListener('smartrun-alert-status-changed', handleNativeStatusChanged);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      window.removeEventListener('smartrun-alert-status-changed', handleNativeStatusChanged);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [settings.overrideDndAndVolume]);
+
   const updateSettings = (newSettings: Partial<NotificationSettings>) => {
+    if (typeof newSettings.overrideDndAndVolume === 'boolean') {
+      try {
+        getSmartRunAlertsBridge()?.setOverrideEnabled?.(newSettings.overrideDndAndVolume);
+      } catch (err) {
+        console.warn('[SmartRunAlerts] setOverrideEnabled error:', err);
+      }
+    }
     setSettings((prev) => {
       const updated = { ...prev, ...newSettings };
       try {
@@ -275,6 +444,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       } catch (e) {
         console.warn('Could not save notification settings:', e);
       }
+      setDndOverrideStatus(readNativeAlertStatus(updated.overrideDndAndVolume));
       return updated;
     });
   };
@@ -334,7 +504,17 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
         try {
           const reg = await navigator.serviceWorker.ready;
           if (reg && typeof reg.showNotification === 'function') {
-            await reg.showNotification(notifTitle, options);
+            const swOptions =
+              isValidOrderId(order.id) && order.id !== 'preview'
+                ? {
+                    ...options,
+                    actions: [
+                      { action: 'accept', title: 'Accept' },
+                      { action: 'view', title: 'View Details' },
+                    ],
+                  }
+                : options;
+            await reg.showNotification(notifTitle, swOptions);
             return;
           }
         } catch (swErr) {
@@ -399,7 +579,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
   };
 
   const dismissAlert = () => {
-    stopSoundLoop();
+    stopAllAlertAudio();
     setActiveAlert(null);
   };
 
@@ -424,12 +604,33 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
         window.dispatchEvent(new CustomEvent('new-order-received', { detail: order }));
       }
 
-      // 2. Play sound if configured - continuously ring until accepted or cancelled
+      // 2. Play sound if configured - use native Android alarm stream when available to bypass DND/volume-down
       if (settings.soundEnabled) {
-        await enableAudioOnGesture();
-        const option = SOUND_OPTIONS.find((s) => s.id === settings.soundType);
-        const interval = (option?.durationSec || 1.6) + 0.8;
-        startSoundLoop(settings.soundType, settings.volume, interval);
+        const bridge = getSmartRunAlertsBridge();
+        if (typeof bridge?.startAlarm === 'function') {
+          try {
+            bridge.startAlarm(settings.overrideDndAndVolume, settings.volume);
+          } catch (err) {
+            console.warn('[SmartRunAlerts] startAlarm error:', err);
+            await enableAudioOnGesture();
+            const option = SOUND_OPTIONS.find((s) => s.id === settings.soundType);
+            const interval = (option?.durationSec || 1.6) + 0.8;
+            startSoundLoop(
+              settings.soundType,
+              settings.overrideDndAndVolume ? 1.0 : settings.volume,
+              interval
+            );
+          }
+        } else {
+          await enableAudioOnGesture();
+          const option = SOUND_OPTIONS.find((s) => s.id === settings.soundType);
+          const interval = (option?.durationSec || 1.6) + 0.8;
+          startSoundLoop(
+            settings.soundType,
+            settings.overrideDndAndVolume ? 1.0 : settings.volume,
+            interval
+          );
+        }
       }
 
       const shortId = order.id ? `#${order.id.slice(0, 8).toUpperCase()}` : '';
@@ -455,6 +656,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
                 smallIcon: 'ic_launcher',
                 iconColor: '#F59E0B',
                 sound: 'smartrun_order_alert.wav',
+                actionTypeId: ORDER_NOTIFICATION_ACTION_TYPE_ID,
                 extra: {
                   orderId: order.id,
                 },
@@ -497,8 +699,19 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
 
   // Sound / notification preview helper (does not touch the database)
   const testOrderNotification = () => {
-    enableAudioOnGesture();
-    playSoundEffect(settings.soundType, settings.volume);
+    const bridge = getSmartRunAlertsBridge();
+    if (typeof bridge?.playTestAlarm === 'function') {
+      try {
+        bridge.playTestAlarm(settings.overrideDndAndVolume, settings.volume);
+      } catch (err) {
+        console.warn('[SmartRunAlerts] playTestAlarm error:', err);
+        enableAudioOnGesture();
+        playSoundEffect(settings.soundType, settings.overrideDndAndVolume ? 1.0 : settings.volume);
+      }
+    } else {
+      enableAudioOnGesture();
+      playSoundEffect(settings.soundType, settings.overrideDndAndVolume ? 1.0 : settings.volume);
+    }
 
     if (typeof window !== 'undefined' && 'Notification' in window) {
       if (Notification.permission === 'granted') {
@@ -577,7 +790,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
           detail.status === 'deleted' ||
           detail.status === 'shipped')
       ) {
-        stopSoundLoop();
+        stopAllAlertAudio();
         setActiveAlert((curr) => (curr?.id === detail.orderId ? null : curr));
       }
     };
@@ -668,7 +881,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
           const updated = payload.new as Order;
           // If order is no longer pending (i.e. accepted or cancelled), stop alarm ring
           if (updated && !isPendingStatus(updated.status)) {
-            stopSoundLoop();
+            stopAllAlertAudio();
             setActiveAlert((curr) => (curr?.id === updated.id ? null : curr));
           }
         }
@@ -678,7 +891,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
         { event: 'DELETE', schema: 'public', table: 'orders' },
         (payload) => {
           setLastSyncTime(new Date());
-          stopSoundLoop();
+          stopAllAlertAudio();
           setActiveAlert((curr) => (curr?.id === payload.old?.id ? null : curr));
         }
       )
@@ -704,7 +917,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
   // Clean up sound on unmount
   useEffect(() => {
     return () => {
-      stopSoundLoop();
+      stopAllAlertAudio();
     };
   }, []);
 
@@ -730,6 +943,10 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
         realtimeStatus,
         lastSyncTime,
         reconnectRealtime,
+        dndOverrideStatus,
+        refreshDndStatus,
+        openDndSettings,
+        openAlertChannelSettings,
       }}
     >
       {children}

@@ -13,6 +13,9 @@ export const NotificationsPage: React.FC = () => {
     testOrderNotification,
     requestDesktopPermission,
     desktopPermissionState,
+    dndOverrideStatus,
+    openDndSettings,
+    openAlertChannelSettings,
   } = useNotifications();
 
   const [popupBannerEnabled, setPopupBannerEnabled] = useState(() => {
@@ -242,6 +245,73 @@ export const NotificationsPage: React.FC = () => {
                         }`}
                       />
                     </button>
+                  </div>
+
+                  {/* Override DND & Volume Down */}
+                  <div className="pt-3 border-t border-slate-100 space-y-2.5">
+                    <div className="flex items-start justify-between gap-4">
+                      <div className="min-w-0">
+                        <span className="block font-medium text-slate-800 text-sm">
+                          Override DND &amp; Volume
+                        </span>
+                        <span className="block text-[11px] text-slate-500 leading-snug mt-0.5">
+                          {dndOverrideStatus.isNativeSupported
+                            ? 'Uses alarm stream to play loud alerts even on Silent, DND, or low volume'
+                            : 'Full DND & hardware volume override requires the Android app'}
+                        </span>
+                      </div>
+                      <button
+                        id="toggle-override-dnd-volume"
+                        type="button"
+                        role="switch"
+                        aria-checked={settings.overrideDndAndVolume}
+                        onClick={() => {
+                          updateSettings({ overrideDndAndVolume: !settings.overrideDndAndVolume });
+                          showSaveNotice();
+                        }}
+                        className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out mt-0.5 ${
+                          settings.overrideDndAndVolume ? 'bg-amber-500' : 'bg-slate-300'
+                        }`}
+                      >
+                        <span
+                          className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-md transition duration-200 ease-in-out ${
+                            settings.overrideDndAndVolume ? 'translate-x-5' : 'translate-x-0'
+                          }`}
+                        />
+                      </button>
+                    </div>
+
+                    {dndOverrideStatus.isNativeSupported && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider whitespace-nowrap ${
+                            dndOverrideStatus.dndAccessGranted
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : 'bg-amber-100 text-amber-800'
+                          }`}
+                        >
+                          {dndOverrideStatus.dndAccessGranted ? 'DND Access Granted' : 'Permission Needed'}
+                        </span>
+                        {!dndOverrideStatus.dndAccessGranted && (
+                          <button
+                            id="btn-allow-dnd-access"
+                            type="button"
+                            onClick={openDndSettings}
+                            className="px-2.5 py-1 text-xs font-semibold bg-slate-900 text-white rounded-lg hover:bg-slate-800 transition active:scale-95 cursor-pointer whitespace-nowrap"
+                          >
+                            Allow DND Access
+                          </button>
+                        )}
+                        <button
+                          id="btn-alert-channel-settings"
+                          type="button"
+                          onClick={openAlertChannelSettings}
+                          className="px-2.5 py-1 text-xs font-semibold bg-slate-100 text-slate-700 border border-slate-200 rounded-lg hover:bg-slate-200 transition active:scale-95 cursor-pointer whitespace-nowrap"
+                        >
+                          Alert Channel
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </>
               )}

@@ -182,19 +182,32 @@ public class SmartRunFirebaseMessagingService extends FirebaseMessagingService {
             }
         }
 
+        int baseId = (validOrderId != null)
+                ? (Math.abs(validOrderId.hashCode() % 100000))
+                : (int) (System.currentTimeMillis() % 100000);
+        int notificationId = Math.max(1, baseId);
+
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT
+                | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0);
+
         Intent intent = new Intent(this, MainActivity.class);
         intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         if (validOrderId != null) {
             intent.putExtra("orderId", validOrderId);
+            intent.putExtra("orderAction", "view");
+            intent.putExtra("notificationId", notificationId);
         }
-
-        int notificationId = (validOrderId != null)
-                ? Math.abs(validOrderId.hashCode())
-                : (int) (System.currentTimeMillis() % 100000);
-
-        int flags = PendingIntent.FLAG_UPDATE_CURRENT
-                | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0);
         PendingIntent pendingIntent = PendingIntent.getActivity(this, notificationId, intent, flags);
+
+        Intent deleteIntent = new Intent(this, OrderAlertActionReceiver.class);
+        deleteIntent.setAction(OrderAlertActionReceiver.ACTION_SILENCE_ALARM);
+        deleteIntent.putExtra("notificationId", notificationId);
+        PendingIntent deletePendingIntent = PendingIntent.getBroadcast(
+                this,
+                notificationId + 300000,
+                deleteIntent,
+                flags
+        );
 
         NotificationCompat.Builder notificationBuilder = new NotificationCompat.Builder(this, CHANNEL_ID)
                 .setSmallIcon(R.mipmap.ic_launcher)
@@ -208,8 +221,43 @@ public class SmartRunFirebaseMessagingService extends FirebaseMessagingService {
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setDefaults(NotificationCompat.DEFAULT_LIGHTS | NotificationCompat.DEFAULT_VIBRATE)
                 .setContentIntent(pendingIntent)
+                .setDeleteIntent(deletePendingIntent)
                 .setVibrate(new long[]{0, 600, 250, 600, 250, 800});
 
+        if (validOrderId != null) {
+            Intent acceptIntent = new Intent(this, MainActivity.class);
+            acceptIntent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            acceptIntent.putExtra("orderId", validOrderId);
+            acceptIntent.putExtra("orderAction", "accept");
+            acceptIntent.putExtra("notificationId", notificationId);
+            PendingIntent acceptPendingIntent = PendingIntent.getActivity(
+                    this,
+                    notificationId + 100000,
+                    acceptIntent,
+                    flags
+            );
+
+            Intent viewIntent = new Intent(this, MainActivity.class);
+            viewIntent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            viewIntent.putExtra("orderId", validOrderId);
+            viewIntent.putExtra("orderAction", "view");
+            viewIntent.putExtra("notificationId", notificationId);
+            PendingIntent viewPendingIntent = PendingIntent.getActivity(
+                    this,
+                    notificationId + 200000,
+                    viewIntent,
+                    flags
+            );
+
+            notificationBuilder.addAction(0, "Accept", acceptPendingIntent);
+            notificationBuilder.addAction(0, "View Details", viewPendingIntent);
+        }
+
         notificationManager.notify(notificationId, notificationBuilder.build());
+
+        // Override DND / lowered phone volume with ALARM stream loop when enabled
+        if (OrderAlertAudioPlayer.isOverrideEnabled(this)) {
+            OrderAlertAudioPlayer.startAlarm(this, true, 1.0f);
+        }
     }
 }

@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useRef } from 'react';
-import { useParams, Link } from 'react-router-dom';
+import { useParams, useSearchParams, Link } from 'react-router-dom';
 import { supabase } from '../lib/supabaseClient';
 import { Order, OrderItem, Delivery } from '../types';
 import {
@@ -163,6 +163,7 @@ const DetailAvatarBox: React.FC<{
 
 export const OrderDetailPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { canManageAdminActions } = useAuth();
   const { showToast } = useToast();
 
@@ -185,6 +186,7 @@ export const OrderDetailPage: React.FC = () => {
   const streamRef = useRef<MediaStream | null>(null);
 
   const detailSeqRef = useRef<number>(0);
+  const autoAcceptedOrderRef = useRef<string | null>(null);
 
   // Item Checklist State (square tick box beside product image)
   const [checkedItemIds, setCheckedItemIds] = useState<Record<string, boolean>>(() => {
@@ -454,6 +456,23 @@ export const OrderDetailPage: React.FC = () => {
       setUpdating(false);
     }
   };
+
+  // Auto-accept when opened from a notification "Accept" action button (?action=accept)
+  useEffect(() => {
+    if (loading || !order || !id) return;
+    if (searchParams.get('action') !== 'accept') return;
+    if (autoAcceptedOrderRef.current === id) return;
+    autoAcceptedOrderRef.current = id;
+
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.delete('action');
+    setSearchParams(nextParams, { replace: true });
+
+    const status = (order.status || '').toLowerCase().trim();
+    if (status === '' || status === 'pending' || status === 'confirmed' || status === 'placed') {
+      void handleAcceptOrder();
+    }
+  }, [loading, order, id, searchParams, setSearchParams]);
 
   if (loading) {
     return (

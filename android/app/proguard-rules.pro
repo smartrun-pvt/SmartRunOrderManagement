@@ -11,6 +11,8 @@
 # App entrypoints referenced by AndroidManifest.xml
 -keep public class com.smartrun.hub.MainActivity { *; }
 -keep public class com.smartrun.hub.SmartRunFirebaseMessagingService { *; }
+-keep public class com.smartrun.hub.OrderAlertActionReceiver { *; }
+-keep public class com.smartrun.hub.OrderAlertAudioPlayer { *; }
 
 # Keep WebView JavaScript bridge methods exposed to the web app
 -keepclassmembers class * {

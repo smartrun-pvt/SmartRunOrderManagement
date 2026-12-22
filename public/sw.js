@@ -1,4 +1,4 @@
-const CACHE_NAME = 'smartrun-admin-v4';
+const CACHE_NAME = 'smartrun-admin-v5';
 const SAFE_ORDER_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
 function toSafeOrderPath(rawOrderId) {
@@ -65,17 +65,31 @@ self.addEventListener('push', (event) => {
     }
   }
 
+  const safeOrderId =
+    typeof data.orderId === 'string' && SAFE_ORDER_ID_RE.test(data.orderId.trim())
+      ? data.orderId.trim()
+      : '';
+
   const options = {
     body: data.body,
     icon: '/icon-192.png',
     badge: '/icon-192.png',
     vibrate: [300, 150, 300, 150, 600],
     data: {
-      url: toSafeOrderPath(data.orderId),
+      url: toSafeOrderPath(safeOrderId),
+      orderId: safeOrderId,
     },
     requireInteraction: true,
-    tag: 'smartrun-new-order',
+    tag: safeOrderId ? `smartrun-order-${safeOrderId}` : 'smartrun-new-order',
     renotify: true,
+    ...(safeOrderId
+      ? {
+          actions: [
+            { action: 'accept', title: 'Accept' },
+            { action: 'view', title: 'View Details' },
+          ],
+        }
+      : {}),
   };
 
   event.waitUntil(
@@ -86,7 +100,11 @@ self.addEventListener('push', (event) => {
 // Focus or open app when user taps the notification
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const targetUrl = toSafeSameOriginPath(event.notification.data && event.notification.data.url);
+  let targetUrl = toSafeSameOriginPath(event.notification.data && event.notification.data.url);
+  if (event.action === 'accept' && targetUrl.startsWith('/orders/') && targetUrl.length > 8) {
+    const separator = targetUrl.includes('?') ? '&' : '?';
+    targetUrl = toSafeSameOriginPath(`${targetUrl}${separator}action=accept`);
+  }
 
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windowClients) => {
